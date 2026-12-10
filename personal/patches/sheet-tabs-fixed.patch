@@ -1,0 +1,26 @@
+diff --git a/main.js b/main.js
+index 73c887b..4981014 100644
+--- a/main.js
++++ b/main.js
+@@ -172,7 +172,11 @@ export default class Tabs extends View {
+       this.selectedIndex = active;
+       if (active >= 0) this.scroll.scroll_to_item(active);
+     }
+-    const enabled = shared("workspace.panels") ?? ["files", "changes"];
++    // An empty choice is the welcome's "nothing is picked yet", not "none
++    // ever": fall back to both, so the bar always keeps the buttons that
++    // reopen the panels (they are the only way back).
++    const picked = shared("workspace.panels");
++    const enabled = picked?.length ? picked : ["files", "changes"];
+     const windows = w?.platform === "windows";
+     const rowWidth = (this.rowWidth ?? Infinity) / settings().zoom;
+     const captions = w?.buttons ? 3 * (windows ? 28 : 22) + 2 * 8 + 16 : 0;
+@@ -200,7 +204,7 @@ export default class Tabs extends View {
+     const sheetColor = (onSheet.find(p => p.zoomed) ?? (onSheet.length === 1 ? onSheet[0] : null))?.program_background ?? null;
+     const sheetInk = sheetColor && inkOn(sheetColor);
+     const closeInk = sheetColor && mix(sheetColor, sheetInk, 0.78);
+-    const foot = side => svg(`mods/sheet-tabs/foot-${side}.svg`).size(9).absolute().bottom(0).text_color(sheetColor ?? t.background);
++    const foot = side => svg(`mods/sheet-tabs-fixed/foot-${side}.svg`).size(9).absolute().bottom(0).text_color(sheetColor ?? t.background);
+     const item = (c, i) => {
+       const lead = allPanes.find(p => p.tab === c.id && p.program?.agent) ?? allPanes.find(p => p.tab === c.id);
+       const program = lead?.program;

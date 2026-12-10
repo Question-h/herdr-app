@@ -1,0 +1,29 @@
+diff --git a/main.js b/main.js
+index 130ea9d..c3e7a36 100644
+--- a/main.js
++++ b/main.js
+@@ -129,7 +129,11 @@ export default class Tabs extends View {
+       ? Math.max(10, (root.traffic_lights[0] + 64) / settings().zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))
+       : 10;
+     const panel = find(root, "panel"), body = find(root, "panel-body");
+-    const enabled = shared("workspace.panels") ?? ["files", "changes"];
++    // An empty choice is the welcome's "nothing is picked yet", not "none
++    // ever": fall back to both, so the bar always keeps the buttons that
++    // reopen the panels (they are the only way back).
++    const picked = shared("workspace.panels");
++    const enabled = picked?.length ? picked : ["files", "changes"];
+     this.syncPanel(space, panel, body, enabled);
+     const panelButton = (id, label, icon) => {
+       const on = panel && !panel.hidden && body?.active === id;
+@@ -150,8 +154,8 @@ export default class Tabs extends View {
+       .child(button("tab-new", "+", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 })))
+       .when(enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
+       .when(enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))
+-      .when(w?.buttons, el => el.child(button("minimize", w.platform === "windows" ? svg("mods/tabs/win-min.svg").size(16) : "−", () => run("window.minimize")))
+-        .child(button("maximize", w.platform === "windows" ? svg(`mods/tabs/${w.maximized ? "win-restore" : "win-max"}.svg`).size(16) : "□", () => run("window.maximize")))
+-        .child(button("close-window", w.platform === "windows" ? svg("mods/tabs/win-close.svg").size(16) : svg("mods/pane/close.svg").size(13), () => run("window.close"))));
++      .when(w?.buttons, el => el.child(button("minimize", w.platform === "windows" ? svg("mods/tabs-fixed/win-min.svg").size(16) : "−", () => run("window.minimize")))
++        .child(button("maximize", w.platform === "windows" ? svg(`mods/tabs-fixed/${w.maximized ? "win-restore" : "win-max"}.svg`).size(16) : "□", () => run("window.maximize")))
++        .child(button("close-window", w.platform === "windows" ? svg("mods/tabs-fixed/win-close.svg").size(16) : svg("mods/pane/close.svg").size(13), () => run("window.close"))));
+   }
+ }
