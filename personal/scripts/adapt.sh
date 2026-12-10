@@ -26,11 +26,22 @@ for pair in tabs:tabs-fixed sheet-tabs:sheet-tabs-fixed files:files-md; do
   clone=${pair#*:}
   mkdir -p "personal/build/$clone"
   git archive "$REF" "defaults/mods/$src" | tar -x --strip-components=3 -C "personal/build/$clone"
-  if (cd "personal/build/$clone" && git apply "../../patches/$clone.patch"); then
+  # Apply from the repo root with --directory: running `git apply` from inside
+  # personal/build/<clone>/ makes git silently "Skip" the patch (seen with git
+  # 2.x on Windows: "Skipped patch 'main.js'." RC=0, file untouched).
+  if git apply --directory="personal/build/$clone" "personal/patches/$clone.patch"; then
     echo "  $clone: patched OK"
   else
     echo "  $clone: PATCH CONFLICT against $REF" >&2
     echo "  Fix personal/patches/$clone.patch (its baseline context moved upstream)." >&2
+    exit 1
+  fi
+  # Marker self-check: prove the patch's feature actually landed (git apply
+  # once reported success while skipping, so trust nothing).
+  marker=openViewerTab
+  [ "$clone" = "tabs-fixed" ] || [ "$clone" = "sheet-tabs-fixed" ] && marker='picked?.length'
+  if ! grep -q "$marker" "personal/build/$clone/main.js"; then
+    echo "  $clone: MARKER '$marker' missing after apply — patch did not really land" >&2
     exit 1
   fi
   if [ -n "$CHECK" ]; then
