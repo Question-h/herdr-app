@@ -8,15 +8,18 @@ bugfix（走 PR）；这个分支只放个人定制，两者永不混。**
 ```
 personal/
 ├── mods/markdown/       自写 mod 成品（无上游基，直接放源码）
+├── mods/image/          图片查看器（同上；files 点图片路由到这里）
 ├── patches/             克隆 mod 的增量（出厂文件 + patch = 克隆）
 │   ├── tabs-fixed.patch       tabs + #1701 修复（PR 合并发版后删除此 patch）
 │   ├── sheet-tabs-fixed.patch sheet-tabs + 同上
 │   └── files-md.patch         files + markdown 预览联动
 ├── layouts/main-md.json  布局（引用上面的 mod 名）
+├── layouts/shot.json     截图用极简布局（只有 pane 区，无侧栏/tab 栏）
 └── scripts/
     ├── extract-patches.sh  改了正本克隆后，固化回 patch
     ├── adapt.sh            上游更新后重造克隆（checkout 上游文件 + apply patch + check）
-    └── deploy.sh           部署到 ~/.config/herdr-app 正本
+    ├── deploy.sh           部署到 ~/.config/herdr-app 正本（layouts/*.json 一并部署）
+    └── pane-shot.sh        pane 截图（切 shot 布局+zoom+整窗截图+还原；副本在 D:\herdr\pane-shot.sh）
 ```
 
 ## 工作流
@@ -46,5 +49,24 @@ git push fork personal                         # 备份
   目录拷。
 - 出厂同名 mod 的正本改动会被 app 启动 sync 挪去 `<name>-edited`——所以一切
   对出厂文件的定制都必须走这里的 patch + 克隆改名路线（老坑 #10）。
+- `pane-shot.sh` 是纯命令组合（不碰二进制）：限制见脚本头注释——截图瞬间视图
+  会闪、目标 pane 被标记已读（zoom 会 focus）、已在 zoom 态的 pane 无法感知、
+  mod pane 不支持（不在 `herdr-app ls` 里）。
+- `mods/image/`：`image()` 只认 app home 相对路径，所以 mod 用 `exec` powershell
+  把图拷进 `appHome()/data/image-view/`（每次打开独立命名，永远新鲜；>1 天的旧
+  拷贝自动清）再渲染，默认 `ObjectFit::Contain` 等比。**坑：全新 mod 首次被
+  tab.new 引用时可能渲染成空 pane**——app 的 mod watcher 还没装载它，touch 一下
+  文件或重开 tab 即好（仅每个新 mod 一次）。
+- **新 mod 部署后记得 `herdr-app check`**：mod.json 声明了 `link_handlers` 就必须
+  有 `link.js`，否则 check 直接失败。
+- **files-md 漂移防护（2026-12-11）**：pane cwd 的真相是 core 从 PEB 读的
+  **前台进程** cwd（`hc get` 的 `foreground.cwd`，app 的 pane cwd 首选它）——
+  py 脚本一 `os.chdir` 整个 Files 面板就跟着漂走。防护：cwd 移出当前根且
+  `foreground.pid !== 终端根 pid`（程序在前台，非 shell）→ 面板钉住原根；
+  shell 空闲 / agent pane（app/status）/ 换机器 / 移动在根内 → 照常跟随。
+  判定走 mod 的 `hc(["get", addr])`，结果缓存 30s（防"用户后来真 cd 过去"被
+  误冻，过期自动复查）。fail-open：hc 失败一律视为 deliberate 跟随。
+  **查看器 pane 钉住**：焦点落到 mod pane（markdown/image 查看器，无终端无
+  cwd）时不再回落 space.folder（用户目录），树保持原位。
 - app 升级时机自己控：上游发版 → adapt（验证 patch 还能打上）→ 升 app →
   deploy。0.1.21+ 可在 Settings 里把更新模式设为 notify-only。

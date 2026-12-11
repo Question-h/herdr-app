@@ -1,8 +1,8 @@
 diff --git a/main.js b/main.js
-index 73c887b..4981014 100644
+index e4d7152..6e199f1 100644
 --- a/main.js
 +++ b/main.js
-@@ -172,7 +172,11 @@ export default class Tabs extends View {
+@@ -240,7 +240,11 @@ export default class Tabs extends View {
        this.selectedIndex = active;
        if (active >= 0) this.scroll.scroll_to_item(active);
      }
@@ -15,7 +15,7 @@ index 73c887b..4981014 100644
      const windows = w?.platform === "windows";
      const rowWidth = (this.rowWidth ?? Infinity) / settings().zoom;
      const captions = w?.buttons ? 3 * (windows ? 28 : 22) + 2 * 8 + 16 : 0;
-@@ -200,7 +204,7 @@ export default class Tabs extends View {
+@@ -268,7 +272,7 @@ export default class Tabs extends View {
      const sheetColor = (onSheet.find(p => p.zoomed) ?? (onSheet.length === 1 ? onSheet[0] : null))?.program_background ?? null;
      const sheetInk = sheetColor && inkOn(sheetColor);
      const closeInk = sheetColor && mix(sheetColor, sheetInk, 0.78);

@@ -439,6 +439,7 @@
     }
   ],
   "link_handlers": [
-    "markdown"
+    "markdown",
+    "image"
   ]
 }
