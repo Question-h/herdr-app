@@ -45,3 +45,6 @@ for f in personal/layouts/*.json; do
   echo "deployed layouts/$(basename "$f")"
 done
 echo "Done. Restart herdr-app (or reload on save) to see it."
+echo "NOTE: rm -rf+cp of a live mod dir can leave the app half-reloaded"
+echo "(missing tab-bar panel buttons, a mod stuck Loading, exec timeouts)."
+echo "If anything looks stale: herdr-app do app.restart"

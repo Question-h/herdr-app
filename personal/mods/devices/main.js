@@ -41,7 +41,7 @@ export default class Devices extends View {
     if (!checking()) this.refresh(cx);
   }
 
-  refresh(cx) {
+  refresh(cx, retry = true) {
     const attempt = ++this.attempt;
     this.loading = true; this.error = null;
     cx.spawn(async cx => {
@@ -60,12 +60,15 @@ export default class Devices extends View {
         this.list = Array.isArray(data) ? data : data.devices ?? null;
         this.map = Array.isArray(data) ? {} : data.map ?? {};
         this.build();
+        this.loading = false;
       } catch (e) {
-        if (attempt === this.attempt) { this.error = String(e?.message ?? e); this.list = null; }
-      } finally {
-        if (attempt === this.attempt) this.loading = false;
-        cx.notify();
+        if (attempt !== this.attempt) return;
+        // One retry after 2s: a cold powershell/csc start (or a half-reloaded
+        // app after its mods folder was replaced under it) can time out once.
+        if (retry) { cx.timer.after(2000, c => this.refresh(c, false)); cx.notify(); return; }
+        this.error = String(e?.message ?? e); this.list = null; this.loading = false;
       }
+      cx.notify();
     });
   }
 
