@@ -3,18 +3,23 @@
 ## 功能
 
 `herdr-app shot [file.png] [--pane <pane-id | terminal地址>]` —— 导出指定 pane 区域的渲染帧：
-零干扰（不 zoom / 不切布局 / 不标记已读）、像素级渲染帧、不受遮挡影响、支持 mod pane 与开着的 overlay slot。
+零干扰（不 zoom / 不切布局 / 不标记已读 / 零闪烁）、像素级渲染帧、不受遮挡影响、支持 mod pane 与开着的 overlay slot。
 pane 在后台 tab 时报错 `pane ... is not visible in the shown tab`。
+**无路径参数时自动命名**：`--pane` 时 `<pane名>-<本地yyyyMMdd-HHmmss>.png`（pane.rename 名 ?? id，slug 化；GetLocalTime/localtime_r），无 `--pane` 时仍是 herdr-shot.png。右键菜单的 Screenshot tab 走同一条命令（PS 跳板）。
 
-## 改动点（2 文件，渲染侧零改动）
+## 改动点（commits `dc04bd6` + `cd32435`）
 
 1. `src/control.rs`：CLI 解析 `--pane`（与路径参数顺序无关）+ usage 更新；
-   `save_shot` 加 `crop: Option<(u32,u32,u32,u32)>`（图像像素 xywh，None=整窗），
-   crop 手工行拷贝 RGBA（Cow 避免整帧 clone）。
+   默认名生成（slug + 本地时间 + `pane_name()` 一条 ls 查 pane.rename 名——**必须独立连接**，
+   socket 每连接一条 JSON 行，同流连发两条 = "window hung up"）；
+   `save_shot` 加 `crop: Option<(u32,u32,u32,u32)>`（图像像素 xywh，None=整窗），crop 手工行拷贝 RGBA（Cow）。
 2. `src/window.rs`（shot IPC handler）：`cmd.pane` → `model.pane_of(地址)`（也接受 pane id 本身）
    → 查 `self.bounds`（**现成的**：render_node 的 canvas 每帧记录每个 Node 的逻辑像素 bounds）
    → `bounds.to_device_pixels(window.scale_factor())` 换物理像素 → crop。
    pane 字段存在但 bounds 查不到 = 不可见 → 错误回复。
+3. `Cargo.toml`：windows-sys 加 `Win32_System_SystemInformation` feature（GetLocalTime）。
+4. **mod 里安全调用方式**：直接 `exec("herdr-app",…)` 死锁（坑21）；**隔一层 PowerShell 子进程可行**
+   （`exec("powershell", ["-NoProfile","-Command","& '<exe绝对路径>' shot --pane '<p>' '<out>'"])`，探针实测）。
 
 ## 上游同步方式
 
