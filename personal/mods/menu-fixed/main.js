@@ -13,7 +13,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, props, closeOverlay, openOverlay, theme, keys, window, terminals, spaces, panes, exec, home, appHome, notify, playSound, shared } from "herdr";
+import { run, props, closeOverlay, openOverlay, theme, keys, window, terminals, spaces, panes, exec, home, appHome, shared } from "herdr";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 function place(s) {
@@ -44,8 +44,7 @@ function items(p, git) {
       // no pane to split, zoom or close: its pane is the block's id.
       const inTab = panes().some((pane) => pane.pane === tg.pane);
       return [
-        ["Screenshot pane", "__screenshot_pane", {}],
-        ["Screenshot screen", "__screenshot", {}],
+        ["Screenshot tab", "__screenshot_pane", {}],
         ...(inTab
           ? [
               ["Rename", "pane.rename", { pane: tg.pane }],
@@ -98,34 +97,8 @@ function shotPath(prefix) {
   return home().replace(/\\/g, "/") + "/Desktop/" + prefix + "-" + stamp + ".png";
 }
 
-function toastDone(title, out) {
-  notify({ title, body: out, level: "success", icon: "mods/menu-fixed/camera.svg" });
-  playSound("done");
-}
-
-function toastFail(title, e) {
-  notify({ title, body: String(e && e.message || e).slice(0, 160), level: "error" });
-  playSound("blocked");
-}
-
-// Capture the whole virtual screen to the Desktop; a toast says where.
-// Pure PowerShell CopyFromScreen: nothing calls back into the app (see the
-// header note), so this can never strand the mod's tasks.
-function screenshot() {
-  const out = shotPath("shot");
-  return exec("powershell", ["-NoProfile", "-Command",
-    "Add-Type -AssemblyName System.Drawing; Add-Type -AssemblyName System.Windows.Forms; " +
-    "$vs = [System.Windows.Forms.SystemInformation]::VirtualScreen; " +
-    "$bmp = New-Object System.Drawing.Bitmap($vs.Width, $vs.Height); " +
-    "$g = [System.Drawing.Graphics]::FromImage($bmp); " +
-    "$g.CopyFromScreen($vs.X, $vs.Y, 0, 0, $bmp.Size); $g.Dispose(); " +
-    `$bmp.Save('${out}'); $bmp.Dispose()`])
-    .then(r => {
-      if (r.code !== 0) throw new Error((r.stderr || "capture failed").slice(0, 160));
-      toastDone("Screenshot saved", out);
-    })
-    .catch(e => toastFail("Screenshot failed", e));
-}
+// (the screen-wide capture and its toasts are gone — the tab capture's
+// callback chain dies with the menu, so it reports by blinking back)
 
 // Capture one pane: zoom it (unless it already is), switch to the minimal
 // `shot` layout (no sidebar, no tab bar), capture the window with plain
@@ -146,12 +119,11 @@ function screenshot() {
 // (debug slog removed — the capture flow is observable end to end now)
 
 function screenshotPane(pane) {
-  const info = panes().find(p => p.pane === pane);
-  const zoomed = info?.zoomed === true;
-  const many = panes().filter(p => p.tab === info?.tab).length > 1;
   const old = shared("layout") ?? "main";
   const out = shotPath("pane");
-  if (many && !zoomed) run("pane.zoom", { pane });
+  // No pane.zoom, no maximizing: the shot layout only hides the tab bar and
+  // panels, so the capture is the tab's content exactly as it is laid out
+  // (a split tab captures all its panes together).
   run("layout.switch", { name: "shot" });
   const script = appHome().replace(/\\/g, "/") + "/mods/menu-fixed/capture-pane.ps1";
   // -Old: the PS process itself restores the layout when it is done — this
@@ -165,7 +137,7 @@ function screenshotPane(pane) {
 }
 
 function menuIcon(command, args) {
-  if (command === "__screenshot" || command === "__screenshot_pane") return "mods/menu-fixed/camera.svg";
+  if (command === "__screenshot_pane") return "mods/menu-fixed/camera.svg";
   const name = command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "worktree" ? "git-branch" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : "terminal";
   return `mods/workspace-chrome/${name}.svg`;
 }
@@ -250,8 +222,7 @@ export default class Menu extends View {
     // there — the flow died between the layout switch and the capture, with
     // no file and no restore). Started while the menu copy is still alive,
     // the exec reaches the host queue before the destruction does.
-    if (it[1] === "__screenshot") { screenshot(); closeOverlay(props()?.overlay); }
-    else if (it[1] === "__screenshot_pane") { screenshotPane(props()?.target?.pane); closeOverlay(props()?.overlay); }
+    if (it[1] === "__screenshot_pane") { screenshotPane(props()?.target?.pane); closeOverlay(props()?.overlay); }
     else {
       closeOverlay(props()?.overlay);
       if (it[1] === "worktree") openOverlay({ mod: "worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }), props: it[2] });
