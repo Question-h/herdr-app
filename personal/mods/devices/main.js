@@ -327,20 +327,21 @@ export default class Devices extends View {
     this.tellAI(events);
   }
 
-  // Tab-to-tab messaging, the same way a person drives another tab: type the
-  // event line into the first live Claude terminal and press enter, so the
-  // agent hears hardware events as they happen. hc() is the mod's own core
+  // Tab-to-tab messaging by subscription: whoever wants hardware events
+  // labels its own terminal (`hc label "$HC_TERMINAL_ID" hardware-watch=1`,
+  // the env var herdr sets in every pane), and each batch is hc-send-ed to
+  // every live subscribed terminal — no guessing which agent cares, no
+  // broadcast to rooms nobody is listening in. hc() is the mod's own core
   // channel — no exec, so nothing here can strand.
   tellAI(events) {
     if (!this.aiTab) return;
-    const t = terminals().find(x =>
-      ((x.program?.key ?? "") + " " + (x.program?.name ?? "")).toLowerCase().includes("claude")
-      && x.state !== "finished");
-    if (!t) return;
+    const subs = terminals().filter(t =>
+      t.labels?.["hardware-watch"] === "1" && t.state !== "finished");
+    if (!subs.length) return;
     const P = { dev: "", net: "IP ", adb: "adb ", ble: "BLE " };
     const line = events.slice(0, 5).map(e =>
       `${e.k === "in" ? "+" : "-"}${P[e.cat] ?? ""}${e.n}${e.c ? " (" + e.c + ")" : ""}`).join("; ");
-    hc(["send", t.address, `[hardware] ${line}`]).catch(() => {});
+    for (const t of subs) hc(["send", t.address, `[hardware] ${line}`]).catch(() => {});
   }
 
   setAiTab(on, cx) {
@@ -528,7 +529,7 @@ export default class Devices extends View {
         .child(div().flex_1().min_w(0))
         .child(this.pill("hotplug-aitab", this.aiTab ? "On" : "Off", this.aiTab,
           (_e, cx) => this.setAiTab(!this.aiTab, cx),
-          "Type each event batch into the first live Claude terminal, as if said to the agent")))
+          "Send each event batch to every terminal labeled hardware-watch=1 (register with: hc label $HC_TERMINAL_ID hardware-watch=1)")))
       .child(div().flex_none().px(6).pb(6).text_size(11).text_color(t.dim)
         .child("Changes are logged to the Events view. Device-tree events are filtered by the types visible above; the tree is rescanned every 3s, the other sources every 6s."));
   }
