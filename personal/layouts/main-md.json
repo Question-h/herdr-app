@@ -451,5 +451,6 @@
   "link_handlers": [
     "markdown",
     "image"
-  ]
+  ],
+  "terminal_menu": "menu-fixed"
 }
