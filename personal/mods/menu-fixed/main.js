@@ -13,7 +13,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, props, closeOverlay, openOverlay, theme, keys, window, terminals, spaces, panes, exec, home, notify, playSound } from "herdr";
+import { run, props, closeOverlay, openOverlay, theme, keys, window, terminals, spaces, panes, exec, home, notify, playSound, shared } from "herdr";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 function place(s) {
@@ -44,7 +44,8 @@ function items(p, git) {
       // no pane to split, zoom or close: its pane is the block's id.
       const inTab = panes().some((pane) => pane.pane === tg.pane);
       return [
-        ["Screenshot", "__screenshot", {}],
+        ["Screenshot pane", "__screenshot_pane", {}],
+        ["Screenshot screen", "__screenshot", {}],
         ...(inTab
           ? [
               ["Rename", "pane.rename", { pane: tg.pane }],
@@ -89,14 +90,29 @@ function items(p, git) {
   }
 }
 
+// <prefix>-<yyyyMMdd-HHmmss>.png on the Desktop.
+function shotPath(prefix) {
+  const ts = new Date();
+  const p = n => (n < 10 ? "0" : "") + n;
+  const stamp = `${ts.getFullYear()}${p(ts.getMonth() + 1)}${p(ts.getDate())}-${p(ts.getHours())}${p(ts.getMinutes())}${p(ts.getSeconds())}`;
+  return home().replace(/\\/g, "/") + "/Desktop/" + prefix + "-" + stamp + ".png";
+}
+
+function toastDone(title, out) {
+  notify({ title, body: out, level: "success", icon: "mods/menu-fixed/camera.svg" });
+  playSound("done");
+}
+
+function toastFail(title, e) {
+  notify({ title, body: String(e && e.message || e).slice(0, 160), level: "error" });
+  playSound("blocked");
+}
+
 // Capture the whole virtual screen to the Desktop; a toast says where.
 // Pure PowerShell CopyFromScreen: nothing calls back into the app (see the
 // header note), so this can never strand the mod's tasks.
 function screenshot() {
-  const ts = new Date();
-  const p = n => (n < 10 ? "0" : "") + n;
-  const stamp = `${ts.getFullYear()}${p(ts.getMonth() + 1)}${p(ts.getDate())}-${p(ts.getHours())}${p(ts.getMinutes())}${p(ts.getSeconds())}`;
-  const out = home().replace(/\\/g, "/") + "/Desktop/shot-" + stamp + ".png";
+  const out = shotPath("shot");
   return exec("powershell", ["-NoProfile", "-Command",
     "Add-Type -AssemblyName System.Drawing; Add-Type -AssemblyName System.Windows.Forms; " +
     "$vs = [System.Windows.Forms.SystemInformation]::VirtualScreen; " +
@@ -106,17 +122,52 @@ function screenshot() {
     `$bmp.Save('${out}'); $bmp.Dispose()`])
     .then(r => {
       if (r.code !== 0) throw new Error((r.stderr || "capture failed").slice(0, 160));
-      notify({ title: "Screenshot saved", body: out, level: "success", icon: "mods/menu-fixed/camera.svg" });
-      playSound("done");
+      toastDone("Screenshot saved", out);
     })
-    .catch(e => {
-      notify({ title: "Screenshot failed", body: String(e && e.message || e).slice(0, 160), level: "error" });
-      playSound("blocked");
-    });
+    .catch(e => toastFail("Screenshot failed", e));
+}
+
+// Capture one pane: zoom it (unless it already is), switch to the minimal
+// `shot` layout (no sidebar, no tab bar), capture the window with plain
+// PowerShell, then restore — the same dance pane-shot.sh does, but through
+// run()/timer/exec, so nothing ever IPCs back into the app. Needs the
+// `shot` layout to exist (personal/layouts/shot.json). The pane's view
+// blinks for ~0.7s; a pane that was already zoomed stays zoomed.
+function screenshotPane(pane, cx) {
+  const info = panes().find(p => p.pane === pane);
+  const zoomed = info?.zoomed === true;
+  const many = panes().filter(p => p.tab === info?.tab).length > 1;
+  const old = shared("layout") ?? "main";
+  const out = shotPath("pane");
+  cx.spawn(async cx => {
+    try {
+      if (many && !zoomed) run("pane.zoom", { pane });
+      run("layout.switch", { name: "shot" });
+      await new Promise(r => cx.timer.after(500, r));   // a frame to settle
+      const r = await exec("powershell", ["-NoProfile", "-Command",
+        "Add-Type -AssemblyName System.Drawing; " +
+        "Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;" +
+        "public class W{[DllImport(\"user32.dll\")]public static extern IntPtr GetForegroundWindow();" +
+        "[DllImport(\"user32.dll\")]public static extern bool GetWindowRect(IntPtr h,out R r);" +
+        "public struct R{public int L,T,Rt,B;}}'; " +
+        "$h=[W]::GetForegroundWindow(); $r=New-Object W+R; [void][W]::GetWindowRect($h,[ref]$r); " +
+        "$bmp=New-Object System.Drawing.Bitmap($r.Rt-$r.L, $r.B-$r.T); " +
+        "$g=[System.Drawing.Graphics]::FromImage($bmp); " +
+        "$g.CopyFromScreen($r.L, $r.T, 0, 0, $bmp.Size); $g.Dispose(); " +
+        `$bmp.Save('${out}'); $bmp.Dispose()`]);
+      if (r.code !== 0) throw new Error((r.stderr || "capture failed").slice(0, 160));
+      toastDone("Pane captured", out);
+    } catch (e) {
+      toastFail("Pane capture failed", e);
+    } finally {
+      run("layout.switch", { name: old });
+      if (many && !zoomed) run("pane.zoom", { pane });
+    }
+  });
 }
 
 function menuIcon(command, args) {
-  if (command === "__screenshot") return "mods/menu-fixed/camera.svg";
+  if (command === "__screenshot" || command === "__screenshot_pane") return "mods/menu-fixed/camera.svg";
   const name = command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "worktree" ? "git-branch" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : "terminal";
   return `mods/workspace-chrome/${name}.svg`;
 }
@@ -197,6 +248,7 @@ export default class Menu extends View {
     if (!it) return;
     closeOverlay(props()?.overlay);
     if (it[1] === "__screenshot") screenshot();
+    else if (it[1] === "__screenshot_pane") screenshotPane(props()?.target?.pane, cx);
     else if (it[1] === "worktree") openOverlay({ mod: "worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }), props: it[2] });
     else run(it[1], it[2]);
   }
