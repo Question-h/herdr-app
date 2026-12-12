@@ -129,47 +129,49 @@ function screenshot() {
 
 // Capture one pane: zoom it (unless it already is), switch to the minimal
 // `shot` layout (no sidebar, no tab bar), capture the window with plain
-// PowerShell, then restore — the same dance pane-shot.sh does, but through
-// run()/timer/exec, so nothing ever IPCs back into the app. Needs the
+// PowerShell, then switch back — the same dance pane-shot.sh does, but
+// through run()/exec, so nothing ever IPCs back into the app. Needs the
 // `shot` layout to exist (personal/layouts/shot.json). The pane's view
-// blinks for ~0.7s; a pane that was already zoomed stays zoomed.
-function screenshotPane(pane, cx) {
+// blinks for ~1s.
+//
+// No cx.timer and no cx.spawn anywhere in this flow: choose() closes the
+// menu overlay before this runs, and closing a copy cancels its timers —
+// the first version awaited cx.timer.after() and hung right there, stuck
+// on the shot layout with the capture never taken. exec() and its .then
+// chain survive the close (the screen capture proved that), and the settle
+// delay lives inside the PowerShell child (Start-Sleep), which nothing can
+// cancel. Restoring is a single fire-and-forget layout.switch: switching
+// layouts resets zoom (a pane that was zoomed before loses it — the same
+// trade pane-shot.sh makes), so there is no zoom bookkeeping to race.
+function screenshotPane(pane) {
   const info = panes().find(p => p.pane === pane);
   const zoomed = info?.zoomed === true;
   const many = panes().filter(p => p.tab === info?.tab).length > 1;
   const old = shared("layout") ?? "main";
   const out = shotPath("pane");
-  cx.spawn(async cx => {
-    try {
-      if (many && !zoomed) run("pane.zoom", { pane });
-      run("layout.switch", { name: "shot" });
-      await new Promise(r => cx.timer.after(500, r));   // a frame to settle
-      const r = await exec("powershell", ["-NoProfile", "-Command",
-        "Add-Type -AssemblyName System.Drawing; " +
-        "Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;" +
-        "public class W{[DllImport(\"user32.dll\")]public static extern IntPtr GetForegroundWindow();" +
-        "[DllImport(\"user32.dll\")]public static extern bool GetWindowRect(IntPtr h,out R r);" +
-        "public struct R{public int L,T,Rt,B;}}'; " +
-        "$h=[W]::GetForegroundWindow(); $r=New-Object W+R; [void][W]::GetWindowRect($h,[ref]$r); " +
-        "$bmp=New-Object System.Drawing.Bitmap($r.Rt-$r.L, $r.B-$r.T); " +
-        "$g=[System.Drawing.Graphics]::FromImage($bmp); " +
-        "$g.CopyFromScreen($r.L, $r.T, 0, 0, $bmp.Size); $g.Dispose(); " +
-        `$bmp.Save('${out}'); $bmp.Dispose()`]);
+  if (many && !zoomed) run("pane.zoom", { pane });
+  run("layout.switch", { name: "shot" });
+  exec("powershell", ["-NoProfile", "-Command",
+    "Start-Sleep -Milliseconds 350; " +   // let the shot layout settle
+    "Add-Type -AssemblyName System.Drawing; " +
+    "Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;" +
+    "public class W{[DllImport(\"user32.dll\")]public static extern IntPtr GetForegroundWindow();" +
+    "[DllImport(\"user32.dll\")]public static extern bool GetWindowRect(IntPtr h,out R r);" +
+    "public struct R{public int L,T,Rt,B;}}'; " +
+    "$h=[W]::GetForegroundWindow(); $r=New-Object W+R; [void][W]::GetWindowRect($h,[ref]$r); " +
+    "$bmp=New-Object System.Drawing.Bitmap($r.Rt-$r.L, $r.B-$r.T); " +
+    "$g=[System.Drawing.Graphics]::FromImage($bmp); " +
+    "$g.CopyFromScreen($r.L, $r.T, 0, 0, $bmp.Size); $g.Dispose(); " +
+    `$bmp.Save('${out}'); $bmp.Dispose()`])
+    .then(r => {
       if (r.code !== 0) throw new Error((r.stderr || "capture failed").slice(0, 160));
-      toastDone("Pane captured", out);
-    } catch (e) {
-      toastFail("Pane capture failed", e);
-    } finally {
       run("layout.switch", { name: old });
-      if (many && !zoomed) {
-        // The layout switch is fire-and-forget and itself resets zoom: wait
-        // for it, and only un-zoom if the pane is actually still zoomed —
-        // firing pane.zoom blindly here re-zooms the pane and leaves it stuck.
-        await new Promise(r => cx.timer.after(400, r));
-        if (panes().find(p => p.pane === pane)?.zoomed) run("pane.zoom", { pane });
-      }
-    }
-  });
+      toastDone("Pane captured", out);
+    })
+    .catch(e => {
+      run("layout.switch", { name: old });
+      toastFail("Pane capture failed", e);
+    });
 }
 
 function menuIcon(command, args) {
@@ -254,7 +256,7 @@ export default class Menu extends View {
     if (!it) return;
     closeOverlay(props()?.overlay);
     if (it[1] === "__screenshot") screenshot();
-    else if (it[1] === "__screenshot_pane") screenshotPane(props()?.target?.pane, cx);
+    else if (it[1] === "__screenshot_pane") screenshotPane(props()?.target?.pane);
     else if (it[1] === "worktree") openOverlay({ mod: "worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }), props: it[2] });
     else run(it[1], it[2]);
   }
