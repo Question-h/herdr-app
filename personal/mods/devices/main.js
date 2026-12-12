@@ -4,8 +4,9 @@
 // class GUID → localized class description (the labels Device Manager groups
 // by, via SetupDiGetClassDescription); this view nests the list and shows it
 // in either of Device Manager's two arrangements:
-//   Conn — "Devices by connection": the hierarchy under the computer name
 //   Type — "Devices by type": devices grouped under their localized class
+//   (Conn — "Devices by connection", the hierarchy under the computer name,
+//   is hidden for now: rows()/roots wiring kept below, no pill shows it)
 // Problem devices (CM_PROB code != 0) are red with the code; a row's tooltip
 // shows class and instance ID. A filter input lists matching devices flat.
 // The gear (⚙) opens Settings: pick which types (classes) are visible — the
@@ -43,8 +44,8 @@ export default class Devices extends View {
     this.roots = [];         // top of the connection tree (the machine)
     this.groups = [];        // [{key,n,children}] class groups (type view)
     this.loading = false; this.error = null;
-    this.view = localStorage.getItem("devices.view") === "type" ? "type"
-      : localStorage.getItem("devices.view") === "events" ? "events" : "conn";
+    // Conn is hidden (its wiring is kept, unreached); a stored "conn" lands on type.
+    this.view = localStorage.getItem("devices.view") === "events" ? "events" : "type";
     this.open = new Set();   // expanded node keys (conn view)
     this.openType = new Set();  // expanded class keys (type view)
     this.settings = false;   // the settings page is shown over the tree
@@ -544,8 +545,8 @@ export default class Devices extends View {
           .hover(s => s.bg(t.hover).text_color(t.foreground))
           .on_click((_e, cx) => { this.settings = !this.settings; cx.notify(); })
           .child(svg("mods/devices/gear.svg").size(13)))
-        .child(this.pill("devices-conn", "Conn", this.view === "conn", (_e, cx) => this.setView("conn", cx), "Devices by connection"))
         .child(this.pill("devices-type", "Type", this.view === "type", (_e, cx) => this.setView("type", cx), "Devices by type"))
+        // .child(this.pill("devices-conn", "Conn", this.view === "conn", (_e, cx) => this.setView("conn", cx), "Devices by connection"))  // hidden (kept for a possible Linux use)
         .child(this.pill("devices-events", "Events", this.view === "events", (_e, cx) => this.setView("events", cx), "Hotplug events: plugged and unplugged devices"))
         .child(div().id("devices-refresh").size(20).flex_none().flex().items_center().justify_center().rounded(5)
           .cursor_pointer().text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
