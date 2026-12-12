@@ -12,12 +12,15 @@
 // choice filters both views, the filter input and the event log — and switch
 // the hotplug monitor on: a rescan every 3s diffs the device list and logs
 // inserted/removed devices to the Events view (new classes are visible by
-// default; the hidden-types list is what persists).
+// default; the hidden-types list is what persists). Each batch also posts a
+// toast and plays a sound like the app's agent notifications ("done" when
+// something was inserted, "blocked" for removals); the toast's click shows
+// this panel, and Notifications can turn it off.
 // Windows only (the panel shows the script's error elsewhere); data is local
 // and refreshed on demand with the ↻ button.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { props, exec, appHome, checking, theme } from "herdr";
+import { props, exec, appHome, checking, theme, notify, playSound } from "herdr";
 
 // The CM_PROB codes people actually hit; anything else shows as its number.
 const PROBLEM = {
@@ -50,6 +53,7 @@ export default class Devices extends View {
       if (Array.isArray(h)) this.hidden = new Set(h);
     } catch { this.hidden = new Set(); }
     this.monitor = localStorage.getItem("devices.monitor") === "1";
+    this.notifyOn = localStorage.getItem("devices.notify") !== "0";  // default on
     this.scan = null;        // last device list — the diff baseline for hotplug
     this.events = [];        // [{ t, k: "in"|"out", n, c }] newest first
     this.monitorTask = null;
@@ -168,11 +172,12 @@ export default class Devices extends View {
           const cur = new Map(list.map(e => [e.i, e]));
           // Log before this.map moves to the new scan, so removed devices
           // still resolve their class description from the old map.
-          for (const e of list) if (!prev.has(e.i) && this.visible(e))
-            this.events.unshift({ t: Date.now(), k: "in", n: e.n, c: this.classOf(e) });
-          for (const e of this.scan) if (!cur.has(e.i) && this.visible(e))
-            this.events.unshift({ t: Date.now(), k: "out", n: e.n, c: this.classOf(e) });
+          const ins = list.filter(e => !prev.has(e.i) && this.visible(e));
+          const rem = this.scan.filter(e => !cur.has(e.i) && this.visible(e));
+          for (const e of ins) this.events.unshift({ t: Date.now(), k: "in", n: e.n, c: this.classOf(e) });
+          for (const e of rem) this.events.unshift({ t: Date.now(), k: "out", n: e.n, c: this.classOf(e) });
           if (this.events.length > 200) this.events.length = 200;
+          if (ins.length || rem.length) this.announce(ins, rem);
         }
         this.scan = list;
         // A monitor pass doubles as a tree refresh.
@@ -184,6 +189,35 @@ export default class Devices extends View {
         cx.notify();
       } catch { /* quiet — the ↻ button is where scan errors surface */ }
     });
+  }
+
+  // One toast and one sound per scan batch, mirroring the app's own agent
+  // notifications: "An agent finished" plays "done", "An agent needs you"
+  // plays "blocked". A batch with any insertion reads as the happier kind.
+  announce(ins, rem) {
+    if (!this.notifyOn) return;
+    const both = [...ins, ...rem];
+    const names = both.slice(0, 3).map(e => e.n).join(" · ");
+    const more = both.length > 3 ? ` · +${both.length - 3} more` : "";
+    const title = ins.length && rem.length ? "Devices plugged and unplugged"
+      : ins.length > 1 ? `${ins.length} devices plugged in`
+      : ins.length ? "Device plugged in"
+      : rem.length > 1 ? `${rem.length} devices unplugged`
+      : "Device unplugged";
+    notify({
+      title,
+      body: names + more,
+      level: ins.length ? "success" : "warning",
+      icon: "mods/devices/device.svg",
+      action: { name: "layout.select", args: { stack: "panel-body", child: "devices" } },
+    });
+    playSound(ins.length ? "done" : "blocked");
+  }
+
+  setNotify(on, cx) {
+    this.notifyOn = on;
+    localStorage.setItem("devices.notify", on ? "1" : "0");
+    cx.notify();
   }
 
   close() {
@@ -325,6 +359,12 @@ export default class Devices extends View {
         .child(div().flex_1().min_w(0))
         .child(this.pill("monitor", this.monitor ? "On" : "Off", this.monitor,
           (_e, cx) => this.setMonitor(!this.monitor, cx), "Rescan every 3s and log plug/unplug events")))
+      .child(h_flex().h(30).flex_none().px(6).gap(8).items_center()
+        .child(div().font_medium().child("Notifications"))
+        .child(div().flex_1().min_w(0))
+        .child(this.pill("hotplug-notify", this.notifyOn ? "On" : "Off", this.notifyOn,
+          (_e, cx) => this.setNotify(!this.notifyOn, cx),
+          "A toast and a sound for each plug/unplug batch, like agent notifications")))
       .child(div().flex_none().px(6).pb(6).text_size(11).text_color(t.dim)
         .child("Insertions and removals are logged to the Events view, filtered by the types visible above."));
   }
