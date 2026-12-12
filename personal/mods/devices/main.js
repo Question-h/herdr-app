@@ -1,9 +1,11 @@
 // Device Manager panel: the machine's device tree, as Windows Device Manager
 // shows it. tree.ps1 (beside this file) walks the live devnode tree from the
-// root via cfgmgr32 and prints a flat depth-first JSON array; this view nests
-// it and shows it in either of Device Manager's two arrangements:
+// root via cfgmgr32 and prints a flat depth-first device list plus a map of
+// class GUID → localized class description (the labels Device Manager groups
+// by, via SetupDiGetClassDescription); this view nests the list and shows it
+// in either of Device Manager's two arrangements:
 //   Conn — "Devices by connection": the hierarchy under the computer name
-//   Type — "Devices by type": devices grouped under their device class
+//   Type — "Devices by type": devices grouped under their localized class
 // Problem devices (CM_PROB code != 0) are red with the code; a row's tooltip
 // shows class and instance ID. A filter input lists matching devices flat.
 // Windows only (the panel shows the script's error elsewhere); data is local
@@ -25,7 +27,8 @@ const MAX_ROWS = 1000;
 export default class Devices extends View {
   init(_props, cx) {
     this.attempt = 0;
-    this.list = null;        // flat [{d,n,c,i,p,f}] straight from the script
+    this.list = null;        // flat [{d,n,c,g,i,p,f}] straight from the script
+    this.map = {};           // class GUID -> localized class description
     this.nodes = [];         // same entries, keyed, with children (conn view)
     this.roots = [];         // top of the connection tree (the machine)
     this.groups = [];        // [{key,name,children}] class groups (type view)
@@ -53,7 +56,9 @@ export default class Devices extends View {
           const why = out.startsWith("ERR:") ? out.slice(4) : (r.stderr ?? "");
           throw new Error(why.trim() || `powershell exited ${r.code}`);
         }
-        this.list = JSON.parse(out);
+        const data = JSON.parse(out);
+        this.list = Array.isArray(data) ? data : data.devices ?? null;
+        this.map = Array.isArray(data) ? {} : data.map ?? {};
         this.build();
       } catch (e) {
         if (attempt === this.attempt) { this.error = String(e?.message ?? e); this.list = null; }
@@ -62,6 +67,12 @@ export default class Devices extends View {
         cx.notify();
       }
     });
+  }
+
+  // Device Manager's label for a node's class: the localized description
+  // (class GUID → map), falling back to the registry class name.
+  classOf(n) {
+    return this.map[n.g] ?? n.c ?? "Unknown";
   }
 
   // Nest the depth-first flat list: pop the stack until the parent depth.
@@ -78,15 +89,15 @@ export default class Devices extends View {
     const groups = new Map();
     for (const n of this.nodes) {
       if (n.d === 0) continue;  // the machine itself is not a device
-      const c = n.c || "Unknown";
-      if (!groups.has(c)) groups.set(c, []);
-      groups.get(c).push(n);
+      const key = n.g || "n:" + (n.c || "Unknown");
+      if (!groups.has(key)) groups.set(key, { label: this.classOf(n), items: [] });
+      groups.get(key).items.push(n);
     }
-    this.groups = [...groups.entries()]
-      .sort((a, b) => a[0].localeCompare(b[0]))
-      .map(([name, items]) => ({
-        key: "c:" + name, name,
-        children: items.sort((a, b) => (a.n ?? "").localeCompare(b.n ?? "")),
+    this.groups = [...groups.values()]
+      .sort((a, b) => a.label.localeCompare(b.label))
+      .map(g => ({
+        key: "c:" + g.label, name: g.label,
+        children: g.items.sort((a, b) => (a.n ?? "").localeCompare(b.n ?? "")),
       }));
   }
 
@@ -106,8 +117,9 @@ export default class Devices extends View {
   row(node, depth, t, isOpen, onToggle, showClass = false) {
     const group = !node.i;                    // class groups carry no instance id
     const bad = node.p > 0;
+    const cls = group ? "" : this.classOf(node);
     const tip = group ? `${node.children.length} devices`
-      : `${node.c ? node.c + " · " : ""}${node.i}${bad ? ` · code ${node.p}: ${PROBLEM[node.p] ?? ""}` : ""}`;
+      : `${cls ? cls + " · " : ""}${node.i}${bad ? ` · code ${node.p}: ${PROBLEM[node.p] ?? ""}` : ""}`;
     return h_flex().id(`dev-${node.key}`).h(26).flex_none().pl(6 + depth * 14).pr(8).gap(6).items_center()
       .rounded(6).cursor_pointer().hover(s => s.bg(t.hover)).tooltip(tip)
       .on_click((_e, cx) => onToggle(cx))
@@ -117,8 +129,8 @@ export default class Devices extends View {
       .child(div().flex_1().min_w(0).truncate()
         .when(group, el => el.font_medium())
         .text_color(bad ? t.blocked : t.foreground).child(node.n))
-      .when(showClass && !group && node.c, el => el
-        .child(div().flex_none().max_w(110).truncate().text_size(11).text_color(t.dim).child(node.c)))
+      .when(showClass && !group, el => el
+        .child(div().flex_none().max_w(110).truncate().text_size(11).text_color(t.dim).child(cls)))
       .when(bad, el => el.child(div().flex_none().text_size(11).text_color(t.blocked).child("⚠ " + node.p)));
   }
 
@@ -136,7 +148,7 @@ export default class Devices extends View {
     const q = (this.input.value() ?? "").trim().toLowerCase();
     if (!q) return null;
     const matches = this.nodes.filter(n => n.d > 0 &&
-      ((n.n ?? "").toLowerCase().includes(q) || (n.c ?? "").toLowerCase().includes(q) ||
+      ((n.n ?? "").toLowerCase().includes(q) || this.classOf(n).toLowerCase().includes(q) ||
        (n.i ?? "").toLowerCase().includes(q))).slice(0, MAX_ROWS);
     return matches.map(n => this.row(n, 0, t, false, () => {}, true));
   }
