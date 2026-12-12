@@ -9,13 +9,15 @@
 // Problem devices (CM_PROB code != 0) are red with the code; a row's tooltip
 // shows class and instance ID. A filter input lists matching devices flat.
 // The gear (⚙) opens Settings: pick which types (classes) are visible — the
-// choice filters both views, the filter input and the event log — and switch
-// the hotplug monitor on: a rescan every 3s diffs the device list and logs
-// inserted/removed devices to the Events view (new classes are visible by
-// default; the hidden-types list is what persists). Each batch also posts a
-// toast and plays a sound like the app's agent notifications ("done" when
-// something was inserted, "blocked" for removals); the toast's click shows
-// this panel, and Notifications can turn it off.
+// choice filters both views, the filter input and the device-tree part of the
+// event log — and switch the hotplug monitor on. The monitor diffs the device
+// tree every 3s; every other pass watch.ps1 also covers NIC IP changes, adb
+// devices (when adb is on PATH) and paired BLE devices' connection state
+// (their IsConnected property — no radio scanning), each source separately
+// toggleable. Events land in the Events view; each batch also posts a toast
+// and plays a sound like the app's agent notifications ("done" when
+// something arrived, "blocked" for removals); the toast's click shows this
+// panel, and Notifications can turn it off.
 // Windows only (the panel shows the script's error elsewhere); data is local
 // and refreshed on demand with the ↻ button.
 import { View, div, svg } from "gpui-kit";
@@ -54,8 +56,18 @@ export default class Devices extends View {
     } catch { this.hidden = new Set(); }
     this.monitor = localStorage.getItem("devices.monitor") === "1";
     this.notifyOn = localStorage.getItem("devices.notify") !== "0";  // default on
+    this.src = { dev: true, net: true, adb: true, ble: true };  // watch sources
+    try {
+      const s = JSON.parse(localStorage.getItem("devices.src") ?? "{}");
+      if (s && typeof s === "object") for (const k of ["dev", "net", "adb", "ble"])
+        if (typeof s[k] === "boolean") this.src[k] = s[k];
+    } catch { /* defaults */ }
     this.scan = null;        // last device list — the diff baseline for hotplug
-    this.events = [];        // [{ t, k: "in"|"out", n, c }] newest first
+    this.netScan = null; this.adbScan = null; this.bleScan = null;  // watch baselines
+    this.adbOk = null;       // null until the first watch pass saw adb
+    this.tick = 0;           // watch.ps1 runs every other tree scan
+    this.pollBusy = false;   // a slow scan must not stack on the next tick
+    this.events = [];        // [{ t, k: "in"|"out", cat, n, c }] newest first
     this.monitorTask = null;
     this.input = InputState.new({ placeholder: "Filter devices…" });
     this.input.on("change", (_e, cx) => cx.notify());
@@ -147,7 +159,8 @@ export default class Devices extends View {
   startMonitor(cx) {
     this.stopMonitor();
     // The mod runtime has no device-notification API, so the monitor polls:
-    // one tree.ps1 scan every 3s, diffed against the previous list.
+    // tree.ps1 every 3s, and every other tick also watch.ps1 (NIC IPs, adb,
+    // BLE connections) — two cadences, one timer.
     this.monitorTask = cx.timer.every(3000, c => { this.poll(c); });
   }
 
@@ -156,67 +169,170 @@ export default class Devices extends View {
   }
 
   poll(cx) {
+    if (this.pollBusy) return;   // a slow scan must not stack on the next tick
+    this.pollBusy = true;
+    this.tick++;
+    const wantWatch = this.src.net || this.src.adb || this.src.ble;
     cx.spawn(async cx => {
       try {
-        const script = appHome().replace(/\\/g, "/") + "/mods/devices/tree.ps1";
-        const r = await exec("powershell.exe",
-          ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script],
-          { timeout: 20000 });
-        const out = (r.stdout ?? "").trim();
-        if (r.code !== 0 || out.startsWith("ERR:")) return;
-        const data = JSON.parse(out);
-        const list = Array.isArray(data) ? data : (data.devices ?? null);
-        if (!list) return;
-        if (this.scan) {
-          const prev = new Map(this.scan.map(e => [e.i, e]));
-          const cur = new Map(list.map(e => [e.i, e]));
-          // Log before this.map moves to the new scan, so removed devices
-          // still resolve their class description from the old map.
-          const ins = list.filter(e => !prev.has(e.i) && this.visible(e));
-          const rem = this.scan.filter(e => !cur.has(e.i) && this.visible(e));
-          for (const e of ins) this.events.unshift({ t: Date.now(), k: "in", n: e.n, c: this.classOf(e) });
-          for (const e of rem) this.events.unshift({ t: Date.now(), k: "out", n: e.n, c: this.classOf(e) });
+        const jobs = [];
+        // Both scans run side by side; each swallows its own errors.
+        if (this.src.dev) jobs.push(this.scanTree());
+        if (wantWatch && this.tick % 2 === 1) jobs.push(this.scanWatch());
+        const batch = (await Promise.all(jobs)).flat();
+        if (batch.length) {
+          this.events.unshift(...batch);
           if (this.events.length > 200) this.events.length = 200;
-          if (ins.length || rem.length) this.announce(ins, rem);
-        }
-        this.scan = list;
-        // A monitor pass doubles as a tree refresh.
-        if (this.list) {
-          this.list = list;
-          this.map = Array.isArray(data) ? {} : (data.map ?? {});
-          this.build();
+          this.announce(batch);
         }
         cx.notify();
-      } catch { /* quiet — the ↻ button is where scan errors surface */ }
+      } finally {
+        this.pollBusy = false;
+      }
     });
+  }
+
+  // The device-tree scan: one tree.ps1 run, diffed by instance id. Also
+  // refreshes the tree itself, so a monitor pass doubles as a refresh.
+  async scanTree() {
+    try {
+      const script = appHome().replace(/\\/g, "/") + "/mods/devices/tree.ps1";
+      const r = await exec("powershell.exe",
+        ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script],
+        { timeout: 20000 });
+      const out = (r.stdout ?? "").trim();
+      if (r.code !== 0 || out.startsWith("ERR:")) return [];
+      const data = JSON.parse(out);
+      const list = Array.isArray(data) ? data : (data.devices ?? null);
+      if (!list) return [];
+      const batch = [];
+      if (this.scan) {
+        const prev = new Map(this.scan.map(e => [e.i, e]));
+        const cur = new Map(list.map(e => [e.i, e]));
+        // Log before this.map moves to the new scan, so removed devices
+        // still resolve their class description from the old map.
+        for (const e of list) if (!prev.has(e.i) && this.visible(e))
+          batch.push({ t: Date.now(), k: "in", cat: "dev", n: e.n, c: this.classOf(e) });
+        for (const e of this.scan) if (!cur.has(e.i) && this.visible(e))
+          batch.push({ t: Date.now(), k: "out", cat: "dev", n: e.n, c: this.classOf(e) });
+      }
+      this.scan = list;
+      if (this.list) {
+        this.list = list;
+        this.map = Array.isArray(data) ? {} : (data.map ?? {});
+        this.build();
+      }
+      return batch;
+    } catch { return []; }
+  }
+
+  // The extra watch sources, one watch.ps1 run: NIC IP addresses, adb
+  // devices, paired BLE devices' connection state. Each source diffs against
+  // its own baseline and only reports transitions.
+  async scanWatch() {
+    const batch = [];
+    try {
+      const script = appHome().replace(/\\/g, "/") + "/mods/devices/watch.ps1";
+      const r = await exec("powershell.exe",
+        ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script],
+        { timeout: 20000 });
+      const out = (r.stdout ?? "").trim();
+      if (r.code !== 0 || !out || out.startsWith("ERR:")) return batch;
+      const data = JSON.parse(out);
+
+      // NIC addresses: diff by interface + address.
+      const net = Array.isArray(data.net) ? data.net : [];
+      if (this.netScan && this.src.net) {
+        const key = e => e.if + "|" + e.a;
+        const prev = new Map(this.netScan.map(e => [key(e), e]));
+        const cur = new Map(net.map(e => [key(e), e]));
+        for (const e of net) if (!prev.has(key(e)))
+          batch.push({ t: Date.now(), k: "in", cat: "net", n: e.a, c: e.if });
+        for (const e of this.netScan) if (!cur.has(key(e)))
+          batch.push({ t: Date.now(), k: "out", cat: "net", n: e.a, c: e.if });
+      }
+      this.netScan = net;
+
+      // adb: presence by serial; the state rides along as context.
+      const adb = data.adb ?? {};
+      const alist = Array.isArray(adb.list) ? adb.list : [];
+      this.adbOk = adb.ok === true;
+      if (this.adbScan && this.src.adb && adb.ok) {
+        const prev = new Map(this.adbScan.map(e => [e.s, e]));
+        const cur = new Map(alist.map(e => [e.s, e]));
+        for (const e of alist) if (!prev.has(e.s))
+          batch.push({ t: Date.now(), k: "in", cat: "adb", n: e.m || e.s,
+            c: "ADB" + (e.st && e.st !== "device" ? " · " + e.st : "") });
+        for (const e of this.adbScan) if (!cur.has(e.s))
+          batch.push({ t: Date.now(), k: "out", cat: "adb", n: e.m || e.s, c: "ADB" });
+      }
+      this.adbScan = alist;
+
+      // BLE: paired devices (one entry per MAC), connected = 1. Transitions
+      // only — pairing without connecting never reports.
+      const ble = Array.isArray(data.ble) ? data.ble : [];
+      if (this.bleScan && this.src.ble) {
+        const prev = new Map(this.bleScan.map(e => [e.i, e]));
+        const cur = new Map(ble.map(e => [e.i, e]));
+        for (const e of ble) if ((prev.get(e.i)?.c ?? 0) !== 1 && e.c === 1)
+          batch.push({ t: Date.now(), k: "in", cat: "ble", n: e.n, c: "Bluetooth LE" });
+        for (const e of this.bleScan) if (e.c === 1 && (cur.get(e.i)?.c ?? 0) !== 1)
+          batch.push({ t: Date.now(), k: "out", cat: "ble", n: e.n, c: "Bluetooth LE" });
+      }
+      this.bleScan = ble;
+    } catch { /* quiet — a bad watch pass keeps the old baselines */ }
+    return batch;
   }
 
   // One toast and one sound per scan batch, mirroring the app's own agent
   // notifications: "An agent finished" plays "done", "An agent needs you"
-  // plays "blocked". A batch with any insertion reads as the happier kind.
-  announce(ins, rem) {
-    if (!this.notifyOn) return;
-    const both = [...ins, ...rem];
-    const names = both.slice(0, 3).map(e => e.n).join(" · ");
-    const more = both.length > 3 ? ` · +${both.length - 3} more` : "";
-    const title = ins.length && rem.length ? "Devices plugged and unplugged"
-      : ins.length > 1 ? `${ins.length} devices plugged in`
-      : ins.length ? "Device plugged in"
-      : rem.length > 1 ? `${rem.length} devices unplugged`
-      : "Device unplugged";
+  // plays "blocked". A batch with any arrival reads as the happier kind.
+  announce(events) {
+    if (!this.notifyOn || !events.length) return;
+    const names = events.slice(0, 3).map(e => e.n).join(" · ");
+    const more = events.length > 3 ? ` · +${events.length - 3} more` : "";
+    const n = cat => events.filter(e => e.cat === cat).length;
+    const hasIn = events.some(e => e.k === "in");
+    const hasOut = events.some(e => e.k === "out");
+    let title;
+    const cats = ["dev", "net", "adb", "ble"].filter(c => n(c) > 0);
+    if (cats.length === 1) {
+      if (cats[0] === "dev")
+        title = hasIn && hasOut ? "Devices plugged and unplugged"
+          : hasIn ? (n("dev") > 1 ? `${n("dev")} devices plugged in` : "Device plugged in")
+          : (n("dev") > 1 ? `${n("dev")} devices unplugged` : "Device unplugged");
+      else if (cats[0] === "net") title = n("net") === 1 ? "IP address changed" : `${n("net")} IP addresses changed`;
+      else if (cats[0] === "adb") title = hasIn ? "ADB device connected" : "ADB device disconnected";
+      else title = hasIn ? (n("ble") > 1 ? `${n("ble")} BLE devices connected` : "BLE device connected")
+        : (n("ble") > 1 ? `${n("ble")} BLE devices disconnected` : "BLE device disconnected");
+    } else {
+      const one = (c, s, p) => `${n(c)} ${n(c) === 1 ? s : p}`;
+      title = "Hardware changes: " + [
+        n("dev") ? one("dev", "device", "devices") : "",
+        n("net") ? one("net", "IP change", "IP changes") : "",
+        n("adb") ? one("adb", "ADB device", "ADB devices") : "",
+        n("ble") ? one("ble", "BLE device", "BLE devices") : "",
+      ].filter(Boolean).join(", ");
+    }
     notify({
       title,
       body: names + more,
-      level: ins.length ? "success" : "warning",
+      level: hasIn ? "success" : "warning",
       icon: "mods/devices/device.svg",
       action: { name: "layout.select", args: { stack: "panel-body", child: "devices" } },
     });
-    playSound(ins.length ? "done" : "blocked");
+    playSound(hasIn ? "done" : "blocked");
   }
 
   setNotify(on, cx) {
     this.notifyOn = on;
     localStorage.setItem("devices.notify", on ? "1" : "0");
+    cx.notify();
+  }
+
+  setSrc(key, on, cx) {
+    this.src[key] = on;
+    localStorage.setItem("devices.src", JSON.stringify(this.src));
     cx.notify();
   }
 
@@ -339,6 +455,18 @@ export default class Devices extends View {
       .child(div().flex_none().text_size(11).text_color(t.dim).child(`${info.count}`));
   }
 
+  // One watch-source row under the Hotplug monitor switch: name, an
+  // availability note (adb not on PATH) and an On/Off pill.
+  srcRow(id, key, label, tip) {
+    const t = theme();
+    return h_flex().id(id).h(28).flex_none().pl(16).pr(6).gap(8).items_center()
+      .child(div().flex_1().min_w(0).child(label))
+      .when(key === "adb" && this.adbOk === false, el => el
+        .child(div().flex_none().text_size(11).text_color(t.dim).child("not found")))
+      .child(this.pill(id + "-sw", this.src[key] ? "On" : "Off", this.src[key],
+        (_e, cx) => this.setSrc(key, !this.src[key], cx), tip));
+  }
+
   settingsView(t) {
     const rows = [...this.typeInfo.entries()]
       .sort((a, b) => a[1].label.localeCompare(b[1].label))
@@ -358,31 +486,43 @@ export default class Devices extends View {
         .child(div().font_medium().child("Hotplug monitor"))
         .child(div().flex_1().min_w(0))
         .child(this.pill("monitor", this.monitor ? "On" : "Off", this.monitor,
-          (_e, cx) => this.setMonitor(!this.monitor, cx), "Rescan every 3s and log plug/unplug events")))
-      .child(h_flex().h(30).flex_none().px(6).gap(8).items_center()
+          (_e, cx) => this.setMonitor(!this.monitor, cx), "Watch for hardware changes and log them")))
+      .child(this.srcRow("src-dev", "dev", "Devices", "The device tree: plugged and unplugged devices"))
+      .child(this.srcRow("src-net", "net", "Network IPs", "Address changes on the machine's adapters"))
+      .child(this.srcRow("src-adb", "adb", "ADB devices", "Android devices coming and going via adb"))
+      .child(this.srcRow("src-ble", "ble", "Bluetooth LE", "Paired BLE devices connecting and disconnecting (no scanning)"))
+      .child(h_flex().h(30).flex_none().mt(6).px(6).gap(8).items_center()
+        .border_t(1).border_color(t.border)
         .child(div().font_medium().child("Notifications"))
         .child(div().flex_1().min_w(0))
         .child(this.pill("hotplug-notify", this.notifyOn ? "On" : "Off", this.notifyOn,
           (_e, cx) => this.setNotify(!this.notifyOn, cx),
           "A toast and a sound for each plug/unplug batch, like agent notifications")))
       .child(div().flex_none().px(6).pb(6).text_size(11).text_color(t.dim)
-        .child("Insertions and removals are logged to the Events view, filtered by the types visible above."));
+        .child("Changes are logged to the Events view. Device-tree events are filtered by the types visible above; the tree is rescanned every 3s, the other sources every 6s."));
   }
 
   eventRows(t) {
     if (!this.events.length) return [div().p(8).text_size(12).text_color(t.dim)
       .child(this.monitor ? "No plug/unplug events yet"
         : "Turn on the hotplug monitor in Settings (the gear) to record plug/unplug events")];
+    const LABEL = {  // [arrived, gone] per category
+      dev: ["+ inserted", "− removed"],
+      net: ["IP +", "IP −"],
+      adb: ["adb +", "adb −"],
+      ble: ["BLE +", "BLE −"],
+    };
+    const lab = e => (LABEL[e.cat] ?? LABEL.dev)[e.k === "in" ? 0 : 1];
     const pad = n => (n < 10 ? "0" : "") + n;
     const fmt = ts => { const d = new Date(ts);
       return pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds()); };
     return this.events.slice(0, MAX_ROWS).map((e, i) =>
       h_flex().id("ev-" + i).h(24).flex_none().px(6).gap(8).items_center()
-        .tooltip(`${e.c}${e.k === "in" ? " · inserted" : " · removed"}`)
+        .tooltip(`${e.c}${e.k === "in" ? " · arrived" : " · gone"}`)
         .child(div().flex_none().text_size(11).text_color(t.dim).child(fmt(e.t)))
         .child(div().flex_none().text_size(11)
           .text_color(e.k === "in" ? (t.success || t.foreground) : t.blocked)
-          .child(e.k === "in" ? "+ inserted" : "− removed"))
+          .child(lab(e)))
         .child(div().flex_1().min_w(0).truncate().child(e.n))
         .child(div().flex_none().max_w(110).truncate().text_size(11).text_color(t.dim).child(e.c)));
   }
