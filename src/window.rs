@@ -794,10 +794,35 @@ impl AppWindow {
                                 break;
                             }
                             (**cx).update(crate::terminal::flush_output_clock);
+                            // `--pane`: crop the frame to that pane's rectangle.
+                            // The id is a pane id, a terminal address, or an
+                            // open overlay slot; the bounds map only holds
+                            // panes painted on screen, so a background tab's
+                            // pane says so instead of cropping stale numbers.
+                            let crop = cmd.get("pane").and_then(Value::as_str).and_then(|wanted| {
+                                this.update_in(cx, |this, window, _| {
+                                    let id = this.model.pane_of(wanted).unwrap_or_else(|| wanted.to_owned());
+                                    let bounds = this.bounds.borrow().get(&id).copied()?;
+                                    let b = bounds.to_device_pixels(window.scale_factor());
+                                    let (x, y) = (b.origin.x.0.max(0) as u32, b.origin.y.0.max(0) as u32);
+                                    let (w, h) = (b.size.width.0.max(1) as u32, b.size.height.0.max(1) as u32);
+                                    Some((x, y, w, h))
+                                }).ok().flatten()
+                            });
+                            if cmd.get("pane").is_some() && crop.is_none() {
+                                let _ = reply.send(json!({
+                                    "error": format!(
+                                        "pane {} is not visible in the shown tab",
+                                        cmd.get("pane").and_then(Value::as_str).unwrap_or("?")
+                                    )
+                                }));
+                                continue;
+                            }
                             let body = match crate::control::save_shot(
                                 cx.window_handle(),
                                 cx,
                                 std::path::Path::new(path),
+                                crop,
                             ) {
                                 Ok(()) => json!({ "path": path }),
                                 Err(error) => {

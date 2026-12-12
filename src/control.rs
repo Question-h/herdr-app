@@ -91,8 +91,25 @@ pub fn client(args: &[String]) -> i32 {
         return 0;
     }
     let cmd = match args {
-        [verb, rest @ ..] if verb == "shot" && rest.len() <= 1 => {
-            let path = PathBuf::from(rest.first().map(String::as_str).unwrap_or("herdr-shot.png"));
+        [verb, rest @ ..] if verb == "shot" && rest.len() <= 3 => {
+            // shot [file.png] [--pane <pane-id | terminal address>], either order
+            let mut path = PathBuf::from("herdr-shot.png");
+            let mut pane: Option<String> = None;
+            let mut path_set = false;
+            let mut rest = rest.iter();
+            while let Some(arg) = rest.next() {
+                if arg == "--pane" {
+                    match rest.next() {
+                        Some(p) if !p.starts_with("--") => pane = Some(p.clone()),
+                        _ => return fail("shot --pane needs a pane id or terminal address"),
+                    }
+                } else if !arg.starts_with("--") && !path_set {
+                    path = PathBuf::from(arg.as_str());
+                    path_set = true;
+                } else {
+                    return fail("usage: herdr-app shot [file.png] [--pane <pane-id | terminal>]");
+                }
+            }
             let path = match std::path::absolute(path) {
                 Ok(path) => path,
                 Err(e) => return fail(&format!("cannot resolve screenshot path: {e}")),
@@ -100,7 +117,10 @@ pub fn client(args: &[String]) -> i32 {
             if path.extension().is_none_or(|ext| !ext.eq_ignore_ascii_case("png")) {
                 return fail("screenshot path must end in .png");
             }
-            json!({ "shot": path })
+            match pane {
+                Some(pane) => json!({ "shot": path, "pane": pane }),
+                None => json!({ "shot": path }),
+            }
         },
         [verb] if verb == "status" => json!({ "status": true }),
         [verb] if verb == "ls" => json!({ "ls": true }),
@@ -109,7 +129,7 @@ pub fn client(args: &[String]) -> i32 {
             Ok(a) => json!({ "do": command, "args": a }),
             Err(e) => return fail(&e),
         },
-        _ => return fail("usage: herdr-app ls | herdr-app commands | herdr-app status | herdr-app shot [file.png] | herdr-app do <command> [--arg value ... | json]"),
+        _ => return fail("usage: herdr-app ls | herdr-app commands | herdr-app status | herdr-app shot [file.png] [--pane <pane-id | terminal>] | herdr-app do <command> [--arg value ... | json]"),
     };
     let mut stream = match UnixStream::connect(socket()) {
         Ok(s) => s,
@@ -161,19 +181,39 @@ fn parse_args(rest: &[String]) -> Result<Value, String> {
 }
 
 /// Encode before opening the destination: GPU errors must not truncate a good shot.
+/// `crop` is a rectangle in image pixels (x, y, width, height); None keeps the
+/// whole window frame.
 pub fn save_shot<C: gpui::AppContext>(
     window: gpui::AnyWindowHandle,
     cx: &mut C,
     path: &std::path::Path,
+    crop: Option<(u32, u32, u32, u32)>,
 ) -> anyhow::Result<()> {
     let image = window.render_current_to_image(cx)?;
+    let (width, height, raw): (u32, u32, std::borrow::Cow<'_, [u8]>) = match crop {
+        None => (image.width(), image.height(), std::borrow::Cow::Borrowed(image.as_raw())),
+        Some((x, y, w, h)) => {
+            anyhow::ensure!(w > 0 && h > 0, "empty pane crop");
+            let (iw, ih) = (image.width(), image.height());
+            anyhow::ensure!(
+                x + w <= iw && y + h <= ih,
+                "pane crop {w}x{h} at {x},{y} outside the {iw}x{ih} frame"
+            );
+            let mut out = Vec::with_capacity((w * h * 4) as usize);
+            for row in y..y + h {
+                let start = (row * iw + x) as usize * 4;
+                out.extend_from_slice(&image.as_raw()[start..start + w as usize * 4]);
+            }
+            (w, h, std::borrow::Cow::Owned(out))
+        }
+    };
     let mut bytes = Vec::new();
     {
-        let mut encoder = png::Encoder::new(&mut bytes, image.width(), image.height());
+        let mut encoder = png::Encoder::new(&mut bytes, width, height);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
         encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
-        encoder.write_header()?.write_image_data(image.as_raw())?;
+        encoder.write_header()?.write_image_data(raw.as_ref())?;
     }
     // A sibling temporary file keeps publication on the same filesystem.
     let temporary = path.with_file_name(format!(".herdr-shot-{}.png", std::process::id()));
