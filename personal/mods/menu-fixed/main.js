@@ -13,7 +13,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, props, closeOverlay, openOverlay, theme, keys, window, terminals, spaces, panes, exec, home, notify, playSound, shared } from "herdr";
+import { run, props, closeOverlay, openOverlay, theme, keys, window, terminals, spaces, panes, exec, home, appHome, notify, playSound, shared } from "herdr";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 function place(s) {
@@ -143,6 +143,8 @@ function screenshot() {
 // cancel. Restoring is a single fire-and-forget layout.switch: switching
 // layouts resets zoom (a pane that was zoomed before loses it — the same
 // trade pane-shot.sh makes), so there is no zoom bookkeeping to race.
+// (debug slog removed — the capture flow is observable end to end now)
+
 function screenshotPane(pane) {
   const info = panes().find(p => p.pane === pane);
   const zoomed = info?.zoomed === true;
@@ -151,27 +153,15 @@ function screenshotPane(pane) {
   const out = shotPath("pane");
   if (many && !zoomed) run("pane.zoom", { pane });
   run("layout.switch", { name: "shot" });
-  exec("powershell", ["-NoProfile", "-Command",
-    "Start-Sleep -Milliseconds 350; " +   // let the shot layout settle
-    "Add-Type -AssemblyName System.Drawing; " +
-    "Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;" +
-    "public class W{[DllImport(\"user32.dll\")]public static extern IntPtr GetForegroundWindow();" +
-    "[DllImport(\"user32.dll\")]public static extern bool GetWindowRect(IntPtr h,out R r);" +
-    "public struct R{public int L,T,Rt,B;}}'; " +
-    "$h=[W]::GetForegroundWindow(); $r=New-Object W+R; [void][W]::GetWindowRect($h,[ref]$r); " +
-    "$bmp=New-Object System.Drawing.Bitmap($r.Rt-$r.L, $r.B-$r.T); " +
-    "$g=[System.Drawing.Graphics]::FromImage($bmp); " +
-    "$g.CopyFromScreen($r.L, $r.T, 0, 0, $bmp.Size); $g.Dispose(); " +
-    `$bmp.Save('${out}'); $bmp.Dispose()`])
-    .then(r => {
-      if (r.code !== 0) throw new Error((r.stderr || "capture failed").slice(0, 160));
-      run("layout.switch", { name: old });
-      toastDone("Pane captured", out);
-    })
-    .catch(e => {
-      run("layout.switch", { name: old });
-      toastFail("Pane capture failed", e);
-    });
+  const script = appHome().replace(/\\/g, "/") + "/mods/menu-fixed/capture-pane.ps1";
+  // -Old: the PS process itself restores the layout when it is done — this
+  // exec's .then never runs (the menu copy is destroyed by then), and the
+  // process is the one thing the overlay close cannot cancel.
+  exec("powershell", ["-NoProfile", "-File", script, out, old])
+    // The .then/.catch here may never run (the menu copy dies with the
+    // close): the capture and the layout restore both live in the PS child,
+    // which nothing cancels. The window blinking back IS the success signal.
+    .catch(() => {});
 }
 
 function menuIcon(command, args) {
@@ -254,11 +244,19 @@ export default class Menu extends View {
   choose(i, cx) {
     const it = items(props(), this.git)[i];
     if (!it) return;
-    closeOverlay(props()?.overlay);
-    if (it[1] === "__screenshot") screenshot();
-    else if (it[1] === "__screenshot_pane") screenshotPane(props()?.target?.pane);
-    else if (it[1] === "worktree") openOverlay({ mod: "worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }), props: it[2] });
-    else run(it[1], it[2]);
+    // The capture flows start BEFORE closeOverlay: closing the menu cancels
+    // the copy's pending host calls, and exec() dispatched after the close
+    // is a race it sometimes loses (the first pane capture hung exactly
+    // there — the flow died between the layout switch and the capture, with
+    // no file and no restore). Started while the menu copy is still alive,
+    // the exec reaches the host queue before the destruction does.
+    if (it[1] === "__screenshot") { screenshot(); closeOverlay(props()?.overlay); }
+    else if (it[1] === "__screenshot_pane") { screenshotPane(props()?.target?.pane); closeOverlay(props()?.overlay); }
+    else {
+      closeOverlay(props()?.overlay);
+      if (it[1] === "worktree") openOverlay({ mod: "worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }), props: it[2] });
+      else run(it[1], it[2]);
+    }
   }
 
   render(cx) {
