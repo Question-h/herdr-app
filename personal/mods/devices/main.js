@@ -23,7 +23,7 @@
 // and refreshed on demand with the ↻ button.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { props, exec, appHome, checking, theme, notify, playSound } from "herdr";
+import { props, exec, appHome, checking, theme, notify, playSound, hc, terminals } from "herdr";
 
 // The CM_PROB codes people actually hit; anything else shows as its number.
 const PROBLEM = {
@@ -57,6 +57,7 @@ export default class Devices extends View {
     } catch { this.hidden = new Set(); }
     this.monitor = localStorage.getItem("devices.monitor") === "1";
     this.notifyOn = localStorage.getItem("devices.notify") !== "0";  // default on
+    this.aiTab = localStorage.getItem("devices.aiTab") !== "0";  // default on
     this.src = { dev: true, net: true, adb: true, ble: true };  // watch sources
     try {
       const s = JSON.parse(localStorage.getItem("devices.src") ?? "{}");
@@ -323,6 +324,29 @@ export default class Devices extends View {
       action: { name: "layout.select", args: { stack: "panel-body", child: "devices" } },
     });
     playSound(hasIn ? "done" : "blocked");
+    this.tellAI(events);
+  }
+
+  // Tab-to-tab messaging, the same way a person drives another tab: type the
+  // event line into the first live Claude terminal and press enter, so the
+  // agent hears hardware events as they happen. hc() is the mod's own core
+  // channel — no exec, so nothing here can strand.
+  tellAI(events) {
+    if (!this.aiTab) return;
+    const t = terminals().find(x =>
+      ((x.program?.key ?? "") + " " + (x.program?.name ?? "")).toLowerCase().includes("claude")
+      && x.state !== "finished");
+    if (!t) return;
+    const P = { dev: "", net: "IP ", adb: "adb ", ble: "BLE " };
+    const line = events.slice(0, 5).map(e =>
+      `${e.k === "in" ? "+" : "-"}${P[e.cat] ?? ""}${e.n}${e.c ? " (" + e.c + ")" : ""}`).join("; ");
+    hc(["send", t.address, `[hardware] ${line}`]).catch(() => {});
+  }
+
+  setAiTab(on, cx) {
+    this.aiTab = on;
+    localStorage.setItem("devices.aiTab", on ? "1" : "0");
+    cx.notify();
   }
 
   setNotify(on, cx) {
@@ -499,6 +523,12 @@ export default class Devices extends View {
         .child(this.pill("hotplug-notify", this.notifyOn ? "On" : "Off", this.notifyOn,
           (_e, cx) => this.setNotify(!this.notifyOn, cx),
           "A toast and a sound for each plug/unplug batch, like agent notifications")))
+      .child(h_flex().h(30).flex_none().px(6).gap(8).items_center()
+        .child(div().font_medium().child("Send to AI tab"))
+        .child(div().flex_1().min_w(0))
+        .child(this.pill("hotplug-aitab", this.aiTab ? "On" : "Off", this.aiTab,
+          (_e, cx) => this.setAiTab(!this.aiTab, cx),
+          "Type each event batch into the first live Claude terminal, as if said to the agent")))
       .child(div().flex_none().px(6).pb(6).text_size(11).text_color(t.dim)
         .child("Changes are logged to the Events view. Device-tree events are filtered by the types visible above; the tree is rescanned every 3s, the other sources every 6s."));
   }
