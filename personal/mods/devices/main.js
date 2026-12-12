@@ -31,7 +31,7 @@ export default class Devices extends View {
     this.map = {};           // class GUID -> localized class description
     this.nodes = [];         // same entries, keyed, with children (conn view)
     this.roots = [];         // top of the connection tree (the machine)
-    this.groups = [];        // [{key,name,children}] class groups (type view)
+    this.groups = [];        // [{key,n,children}] class groups (type view)
     this.loading = false; this.error = null;
     this.view = localStorage.getItem("devices.view") === "type" ? "type" : "conn";
     this.open = new Set();   // expanded node keys (conn view)
@@ -75,7 +75,9 @@ export default class Devices extends View {
   // Device Manager's label for a node's class: the localized description
   // (class GUID → map), falling back to the registry class name.
   classOf(n) {
-    return this.map[n.g] ?? n.c ?? "Unknown";
+    // `||`: an empty registry class name is as good as none (some devices
+    // have "" for both friendly and registry class) — show "Unknown".
+    return this.map[n.g] || n.c || "Unknown";
   }
 
   // Nest the depth-first flat list: pop the stack until the parent depth.
@@ -99,7 +101,9 @@ export default class Devices extends View {
     this.groups = [...groups.values()]
       .sort((a, b) => a.label.localeCompare(b.label))
       .map(g => ({
-        key: "c:" + g.label, name: g.label,
+        // `n`, not `name`: row() reads node.n for every row, and a class
+        // group with no `n` makes .child(undefined) throw on render.
+        key: "c:" + g.label, n: g.label,
         children: g.items.sort((a, b) => (a.n ?? "").localeCompare(b.n ?? "")),
       }));
   }
