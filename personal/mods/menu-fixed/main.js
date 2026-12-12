@@ -89,23 +89,31 @@ function items(p, git) {
   }
 }
 
-// <prefix>-<yyyyMMdd-HHmmss>.png on the Desktop.
-function shotPath(prefix) {
+// pane-<yyyyMMdd-HHmmss>.png next to the work: the pane's own live folder,
+// else its space's folder, else (a remote space, or neither) the Desktop.
+function shotPath(pane) {
   const ts = new Date();
   const p = n => (n < 10 ? "0" : "") + n;
   const stamp = `${ts.getFullYear()}${p(ts.getMonth() + 1)}${p(ts.getDate())}-${p(ts.getHours())}${p(ts.getMinutes())}${p(ts.getSeconds())}`;
-  return home().replace(/\\/g, "/") + "/Desktop/" + prefix + "-" + stamp + ".png";
+  const info = panes().find(x => x.pane === pane);
+  let dir = info?.cwd ?? null;
+  if (!dir) {
+    const sp = spaces().find(s => !(s.machine ?? null) && (s.tabs ?? []).some(t => t.id === info?.tab));
+    dir = sp?.folder ?? null;
+  }
+  if (!dir) dir = home().replace(/\\/g, "/") + "/Desktop";
+  return dir.replace(/\\/g, "/").replace(/\/+$/, "") + "/pane-" + stamp + ".png";
 }
 
 // (the screen-wide capture and its toasts are gone — the tab capture's
 // callback chain dies with the menu, so it reports by blinking back)
 
-// Capture one pane: zoom it (unless it already is), switch to the minimal
-// `shot` layout (no sidebar, no tab bar), capture the window with plain
-// PowerShell, then switch back — the same dance pane-shot.sh does, but
-// through run()/exec, so nothing ever IPCs back into the app. Needs the
-// `shot` layout to exist (personal/layouts/shot.json). The pane's view
-// blinks for ~1s.
+// Capture one tab: switch to the minimal `shot` layout (no sidebar, no tab
+// bar — the splits stay as they are), capture the window with plain
+// PowerShell, then switch back. Needs the `shot` layout to exist
+// (personal/layouts/shot.json). The tab's view blinks for ~1s. The file
+// lands next to the work (see shotPath); the window blinking back is the
+// success signal.
 //
 // No cx.timer and no cx.spawn anywhere in this flow: choose() closes the
 // menu overlay before this runs, and closing a copy cancels its timers —
@@ -120,7 +128,7 @@ function shotPath(prefix) {
 
 function screenshotPane(pane) {
   const old = shared("layout") ?? "main";
-  const out = shotPath("pane");
+  const out = shotPath(pane);
   // No pane.zoom, no maximizing: the shot layout only hides the tab bar and
   // panels, so the capture is the tab's content exactly as it is laid out
   // (a split tab captures all its panes together).
