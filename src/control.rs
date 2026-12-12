@@ -90,12 +90,17 @@ pub fn client(args: &[String]) -> i32 {
         println!("{}", serde_json::to_string_pretty(&crate::commands::listing()).unwrap());
         return 0;
     }
+    // A shot resolves late: without an explicit path (and with --pane) the
+    // default name comes from the pane itself, which needs the window.
+    enum Cmd {
+        Shot { path: Option<PathBuf>, pane: Option<String> },
+        Json(Value),
+    }
     let cmd = match args {
         [verb, rest @ ..] if verb == "shot" && rest.len() <= 3 => {
             // shot [file.png] [--pane <pane-id | terminal address>], either order
-            let mut path = PathBuf::from("herdr-shot.png");
+            let mut path = None;
             let mut pane: Option<String> = None;
-            let mut path_set = false;
             let mut rest = rest.iter();
             while let Some(arg) = rest.next() {
                 if arg == "--pane" {
@@ -103,30 +108,19 @@ pub fn client(args: &[String]) -> i32 {
                         Some(p) if !p.starts_with("--") => pane = Some(p.clone()),
                         _ => return fail("shot --pane needs a pane id or terminal address"),
                     }
-                } else if !arg.starts_with("--") && !path_set {
-                    path = PathBuf::from(arg.as_str());
-                    path_set = true;
+                } else if !arg.starts_with("--") && path.is_none() {
+                    path = Some(PathBuf::from(arg.as_str()));
                 } else {
                     return fail("usage: herdr-app shot [file.png] [--pane <pane-id | terminal>]");
                 }
             }
-            let path = match std::path::absolute(path) {
-                Ok(path) => path,
-                Err(e) => return fail(&format!("cannot resolve screenshot path: {e}")),
-            };
-            if path.extension().is_none_or(|ext| !ext.eq_ignore_ascii_case("png")) {
-                return fail("screenshot path must end in .png");
-            }
-            match pane {
-                Some(pane) => json!({ "shot": path, "pane": pane }),
-                None => json!({ "shot": path }),
-            }
+            Cmd::Shot { path, pane }
         },
-        [verb] if verb == "status" => json!({ "status": true }),
-        [verb] if verb == "ls" => json!({ "ls": true }),
-        [verb, message] if verb == "feedback" => json!({ "do": "app.feedback", "args": { "message": message, "from": "agent" } }),
+        [verb] if verb == "status" => Cmd::Json(json!({ "status": true })),
+        [verb] if verb == "ls" => Cmd::Json(json!({ "ls": true })),
+        [verb, message] if verb == "feedback" => Cmd::Json(json!({ "do": "app.feedback", "args": { "message": message, "from": "agent" } })),
         [verb, command, rest @ ..] if verb == "do" => match parse_args(rest) {
-            Ok(a) => json!({ "do": command, "args": a }),
+            Ok(a) => Cmd::Json(json!({ "do": command, "args": a })),
             Err(e) => return fail(&e),
         },
         _ => return fail("usage: herdr-app ls | herdr-app commands | herdr-app status | herdr-app shot [file.png] [--pane <pane-id | terminal>] | herdr-app do <command> [--arg value ... | json]"),
@@ -140,6 +134,34 @@ pub fn client(args: &[String]) -> i32 {
             return 1;
         }
         Err(e) => return fail(&format!("no Herdr window at {}: {e}", socket().display())),
+    };
+    let cmd = match cmd {
+        Cmd::Shot { path, pane } => {
+            // Default names: herdr-shot.png, or <pane name>-<local time>.png
+            // for --pane (the menu capture's convention, so files line up).
+            let path = match path {
+                Some(path) => path,
+                None => {
+                    let base = match &pane {
+                        Some(p) => pane_name(p).unwrap_or_else(|| "pane".into()),
+                        None => "herdr-shot".to_owned(),
+                    };
+                    PathBuf::from(format!("{}-{}.png", slug(&base), local_stamp()))
+                }
+            };
+            let path = match std::path::absolute(path) {
+                Ok(path) => path,
+                Err(e) => return fail(&format!("cannot resolve screenshot path: {e}")),
+            };
+            if path.extension().is_none_or(|ext| !ext.eq_ignore_ascii_case("png")) {
+                return fail("screenshot path must end in .png");
+            }
+            match pane {
+                Some(pane) => json!({ "shot": path, "pane": pane }),
+                None => json!({ "shot": path }),
+            }
+        }
+        Cmd::Json(cmd) => cmd,
     };
     let _ = stream.set_read_timeout(Some(reply_timeout(&cmd) + Duration::from_secs(5)));
     let mut line = String::new();
@@ -234,6 +256,68 @@ pub fn save_shot<C: gpui::AppContext>(
 fn fail(message: &str) -> i32 {
     eprintln!("herdr-app: {message}");
     2
+}
+
+/// File-name-safe version of a pane name: ASCII letters, digits, `-` and `_`
+/// stay; anything else collapses into one dash.
+fn slug(name: &str) -> String {
+    let mut out = String::new();
+    let mut dash = false;
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+            out.push(ch);
+            dash = false;
+        } else if !dash && !out.is_empty() {
+            out.push('-');
+            dash = true;
+        }
+    }
+    out.trim_matches('-').to_owned()
+}
+
+/// yyyyMMdd-HHmmss in the machine's local time, for default shot names.
+fn local_stamp() -> String {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+        let mut t = unsafe { std::mem::zeroed::<windows_sys::Win32::Foundation::SYSTEMTIME>() };
+        unsafe { GetLocalTime(&mut t) };
+        format!("{:04}{:02}{:02}-{:02}{:02}{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
+    }
+    #[cfg(not(windows))]
+    {
+        unsafe {
+            let mut now: libc::time_t = 0;
+            libc::time(&mut now);
+            let mut tm: libc::tm = std::mem::zeroed();
+            libc::localtime_r(&now, &mut tm);
+            format!("{:04}{:02}{:02}-{:02}{:02}{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec)
+        }
+    }
+}
+
+/// The pane's own name (`pane.rename`), else the id itself — one `ls` on its
+/// own connection (the socket speaks one JSON line per connection), before
+/// the shot request goes out.
+fn pane_name(wanted: &str) -> Option<String> {
+    let mut stream = UnixStream::connect(socket()).ok()?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(8)));
+    stream.write_all(b"{\"ls\":true}\n").ok()?;
+    let mut line = String::new();
+    BufReader::new(&mut stream).read_line(&mut line).ok()?;
+    let v: Value = serde_json::from_str(&line).ok()?;
+    let spaces = v.get("spaces")?.as_array()?;
+    let terms: Vec<&Value> = spaces.iter()
+        .filter_map(|s| s.get("tabs").and_then(Value::as_array))
+        .flat_map(|tabs| tabs.iter().filter_map(|t| t.get("terminals").and_then(Value::as_array)).flatten())
+        .collect();
+    let hit = terms.into_iter()
+        .find(|t| t.get("terminal").and_then(Value::as_str) == Some(wanted) || t.get("pane").and_then(Value::as_str) == Some(wanted))
+        .cloned();
+    match hit {
+        Some(t) => Some(t.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()).unwrap_or(wanted).to_owned()),
+        None => Some(wanted.to_owned()),
+    }
 }
 
 #[cfg(all(test, unix))]

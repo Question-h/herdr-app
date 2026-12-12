@@ -13,7 +13,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, props, closeOverlay, openOverlay, theme, keys, window, terminals, spaces, panes, exec, home, appHome, shared } from "herdr";
+import { run, props, closeOverlay, openOverlay, theme, keys, window, terminals, spaces, panes, exec, home } from "herdr";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 function place(s) {
@@ -105,42 +105,20 @@ function shotPath(pane) {
   return dir.replace(/\\/g, "/").replace(/\/+$/, "") + "/pane-" + stamp + ".png";
 }
 
-// (the screen-wide capture and its toasts are gone — the tab capture's
-// callback chain dies with the menu, so it reports by blinking back)
-
-// Capture one tab: switch to the minimal `shot` layout (no sidebar, no tab
-// bar — the splits stay as they are), capture the window with plain
-// PowerShell, then switch back. Needs the `shot` layout to exist
-// (personal/layouts/shot.json). The tab's view blinks for ~1s. The file
-// lands next to the work (see shotPath); the window blinking back is the
-// success signal.
-//
-// No cx.timer and no cx.spawn anywhere in this flow: choose() closes the
-// menu overlay before this runs, and closing a copy cancels its timers —
-// the first version awaited cx.timer.after() and hung right there, stuck
-// on the shot layout with the capture never taken. exec() and its .then
-// chain survive the close (the screen capture proved that), and the settle
-// delay lives inside the PowerShell child (Start-Sleep), which nothing can
-// cancel. Restoring is a single fire-and-forget layout.switch: switching
-// layouts resets zoom (a pane that was zoomed before loses it — the same
-// trade pane-shot.sh makes), so there is no zoom bookkeeping to race.
-// (debug slog removed — the capture flow is observable end to end now)
+// (the screen-wide capture and its toasts are gone; the capture-pane.ps1
+// screen-copy dance is gone too — the local `shot --pane` patch replaced it)
 
 function screenshotPane(pane) {
-  const old = shared("layout") ?? "main";
   const out = shotPath(pane);
-  // No pane.zoom, no maximizing: the shot layout only hides the tab bar and
-  // panels, so the capture is the tab's content exactly as it is laid out
-  // (a split tab captures all its panes together).
-  run("layout.switch", { name: "shot" });
-  const script = appHome().replace(/\\/g, "/") + "/mods/menu-fixed/capture-pane.ps1";
-  // -Old: the PS process itself restores the layout when it is done — this
-  // exec's .then never runs (the menu copy is destroyed by then), and the
-  // process is the one thing the overlay close cannot cancel.
-  exec("powershell", ["-NoProfile", "-File", script, out, old])
-    // The .then/.catch here may never run (the menu copy dies with the
-    // close): the capture and the layout restore both live in the PS child,
-    // which nothing cancels. The window blinking back IS the success signal.
+  // The local patch's `shot --pane`: a render frame cropped to this pane's
+  // rectangle — no layout switch, no zoom, no blink, occlusion-proof. Run
+  // inside a PowerShell child: a direct exec of the CLI from a mod never
+  // settles (pit 21), but one PS hop away it works (probe-verified: the
+  // child finishes, the file lands, the app never blocks). The menu copy
+  // dies with the close, so no .then to rely on — the file is the signal.
+  const exe = "C:/Users/question/AppData/Local/Programs/herdr-app/herdr-app.exe";
+  exec("powershell", ["-NoProfile", "-Command",
+    `& '${exe}' shot --pane '${pane}' '${out}'`])
     .catch(() => {});
 }
 
