@@ -161,7 +161,13 @@ function screenshotPane(pane, cx) {
       toastFail("Pane capture failed", e);
     } finally {
       run("layout.switch", { name: old });
-      if (many && !zoomed) run("pane.zoom", { pane });
+      if (many && !zoomed) {
+        // The layout switch is fire-and-forget and itself resets zoom: wait
+        // for it, and only un-zoom if the pane is actually still zoomed —
+        // firing pane.zoom blindly here re-zooms the pane and leaves it stuck.
+        await new Promise(r => cx.timer.after(400, r));
+        if (panes().find(p => p.pane === pane)?.zoomed) run("pane.zoom", { pane });
+      }
     }
   });
 }
