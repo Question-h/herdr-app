@@ -1,21 +1,34 @@
 diff --git a/main.js b/main.js
-index e4d7152..6e199f1 100644
+index e4d7152..b6ef9ed 100644
 --- a/main.js
 +++ b/main.js
-@@ -240,7 +240,11 @@ export default class Tabs extends View {
+@@ -240,7 +240,12 @@ export default class Tabs extends View {
        this.selectedIndex = active;
        if (active >= 0) this.scroll.scroll_to_item(active);
      }
 -    const enabled = shared("workspace.panels") ?? ["files", "changes"];
 +    // An empty choice is the welcome's "nothing is picked yet", not "none
 +    // ever": fall back to both, so the bar always keeps the buttons that
-+    // reopen the panels (they are the only way back).
++    // reopen the panels (they are the only way back). The devices panel is
++    // ours, not the welcome's: always offer it too.
 +    const picked = shared("workspace.panels");
-+    const enabled = picked?.length ? picked : ["files", "changes"];
++    const enabled = [...(picked?.length ? picked : ["files", "changes"]), "devices"];
      const windows = w?.platform === "windows";
      const rowWidth = (this.rowWidth ?? Infinity) / settings().zoom;
      const captions = w?.buttons ? 3 * (windows ? 28 : 22) + 2 * 8 + 16 : 0;
-@@ -268,7 +272,7 @@ export default class Tabs extends View {
+@@ -251,8 +256,9 @@ export default class Tabs extends View {
+     const captionWidth = w?.buttons && compact ? 3 * 20 + 2 * 4 : captions;
+     const tabRoom = rowWidth - left - right - restore - captionWidth - 28;
+     // Keep room for the active tab before giving any of it to the panels.
+-    const panelWidths = (enabled.includes("files") ? 64 : 0) + (enabled.includes("changes") ? 86 : 0);
+-    const iconWidths = enabled.filter(panel => panel === "files" || panel === "changes").length * 32;
++    const panelWidths = (enabled.includes("files") ? 64 : 0) + (enabled.includes("changes") ? 86 : 0)
++      + (enabled.includes("devices") ? 86 : 0);
++    const iconWidths = enabled.filter(panel => panel === "files" || panel === "changes" || panel === "devices").length * 32;
+     const panelLabels = tabRoom >= 110 + panelWidths;
+     const panelIcons = panelLabels || tabRoom >= 110 + iconWidths;
+     const tabWidth = tabRoom - (panelLabels ? panelWidths : panelIcons ? iconWidths : 0);
+@@ -268,7 +274,7 @@ export default class Tabs extends View {
      const sheetColor = (onSheet.find(p => p.zoomed) ?? (onSheet.length === 1 ? onSheet[0] : null))?.program_background ?? null;
      const sheetInk = sheetColor && inkOn(sheetColor);
      const closeInk = sheetColor && mix(sheetColor, sheetInk, 0.78);
@@ -24,3 +37,11 @@ index e4d7152..6e199f1 100644
      const item = (c, i) => {
        const lead = allPanes.find(p => p.tab === c.id && p.program?.agent) ?? allPanes.find(p => p.tab === c.id);
        const program = lead?.program;
+@@ -369,6 +375,7 @@ export default class Tabs extends View {
+         .child(button("tab-new", svg("mods/workspace-chrome/plus.svg").size(15), "New tab", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 }))))
+       .child(div().flex_1())
+       .child(h_flex().h(TAB_HEIGHT).self_end().flex_none().items_center()
++        .when(panelIcons && enabled.includes("devices"), el => el.child(panelButton("devices", "Devices", "mods/devices/device.svg")))
+         .when(panelIcons && enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
+         .when(panelIcons && enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))
+         .when(w?.buttons, el => el.child(h_flex().ml(compact ? 0 : 16).gap(compact ? 4 : 8).flex_none()

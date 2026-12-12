@@ -384,6 +384,16 @@
                       "active": "files",
                       "children": [
                         {
+                          "id": "devices",
+                          "type": "block",
+                          "content": {
+                            "mod": "devices",
+                            "props": {
+                              "bare": true
+                            }
+                          }
+                        },
+                        {
                           "id": "files",
                           "type": "block",
                           "content": {

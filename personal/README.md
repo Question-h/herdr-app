@@ -9,9 +9,10 @@ bugfix（走 PR）；这个分支只放个人定制，两者永不混。**
 personal/
 ├── mods/markdown/       自写 mod 成品（无上游基，直接放源码）
 ├── mods/image/          图片查看器（同上；files 点图片路由到这里）
+├── mods/devices/        设备管理器面板（tree.ps1 走 cfgmgr32；标签栏 Devices 按钮打开）
 ├── patches/             克隆 mod 的增量（出厂文件 + patch = 克隆）
 │   ├── tabs-fixed.patch       tabs + #1701 修复（PR 合并发版后删除此 patch）
-│   ├── sheet-tabs-fixed.patch sheet-tabs + 同上
+│   ├── sheet-tabs-fixed.patch sheet-tabs + 同上 + Devices 按钮（Files 左边）
 │   └── files-md.patch         files + markdown 预览联动
 ├── layouts/main-md.json  布局（引用上面的 mod 名）
 ├── layouts/shot.json     截图用极简布局（只有 pane 区，无侧栏/tab 栏）

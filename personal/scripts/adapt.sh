@@ -39,7 +39,8 @@ for pair in tabs:tabs-fixed sheet-tabs:sheet-tabs-fixed files:files-md; do
   # Marker self-check: prove the patch's feature actually landed (git apply
   # once reported success while skipping, so trust nothing).
   marker=openViewerTab
-  [ "$clone" = "tabs-fixed" ] || [ "$clone" = "sheet-tabs-fixed" ] && marker='picked?.length'
+  [ "$clone" = "tabs-fixed" ] && marker='picked?.length'
+  [ "$clone" = "sheet-tabs-fixed" ] && marker='panelButton("devices"'
   if ! grep -q "$marker" "personal/build/$clone/main.js"; then
     echo "  $clone: MARKER '$marker' missing after apply — patch did not really land" >&2
     exit 1

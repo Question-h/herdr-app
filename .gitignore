@@ -4,3 +4,5 @@
 /AGENTS.local.md
 /node_modules
 /personal/build
+personal/mods/*/gpui-kit.d.ts
+personal/mods/*/jsconfig.json
