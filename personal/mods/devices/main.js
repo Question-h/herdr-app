@@ -19,6 +19,10 @@
 // and plays a sound like the app's agent notifications ("done" when
 // something arrived, "blocked" for removals); the toast's click shows this
 // panel, and Notifications can turn it off.
+// New arrivals announce themselves in the tree too: their rows glow red for
+// three minutes (problem-red's own color, "just arrived" in the tooltip) and
+// the class groups holding them expand — so a fresh plug shows itself even
+// in a panel nobody is watching, until the glow fades on its own.
 // Windows only (the panel shows the script's error elsewhere); data is local
 // and refreshed on demand with the ↻ button.
 import { View, div, svg } from "gpui-kit";
@@ -34,6 +38,10 @@ const PROBLEM = {
   45: "not connected", 52: "unsigned driver",
 };
 const MAX_ROWS = 1000;
+// How long a freshly plugged device's row stays red. Rendered rows re-read
+// the stamp, so the glow ends at the next re-render; the timer in markFresh
+// guarantees one happens even with the monitor off (it re-renders every 3s).
+const FRESH_MS = 3 * 60 * 1000;
 
 export default class Devices extends View {
   init(_props, cx) {
@@ -70,6 +78,8 @@ export default class Devices extends View {
     this.tick = 0;           // watch.ps1 runs every other tree scan
     this.pollBusy = false;   // a slow scan must not stack on the next tick
     this.events = [];        // [{ t, k: "in"|"out", cat, n, c }] newest first
+    this.fresh = new Map(); // instance id -> first-seen ms: red for 3 minutes
+    this.freshTask = null;   // wakes once, to fade the glow when nothing polls
     this.monitorTask = null;
     this.input = InputState.new({ placeholder: "Filter devices…" });
     this.input.on("change", (_e, cx) => cx.notify());
@@ -92,10 +102,15 @@ export default class Devices extends View {
           throw new Error(why.trim() || `powershell exited ${r.code}`);
         }
         const data = JSON.parse(out);
-        this.list = Array.isArray(data) ? data : data.devices ?? null;
+        const list = Array.isArray(data) ? data : data.devices ?? null;
+        // A manual refresh diffs too: a device plugged while the monitor
+        // was off still gets its red glow and its expanded group.
+        const added = this.newSince(list);
+        this.list = list;
         this.map = Array.isArray(data) ? {} : data.map ?? {};
         this.build();
-        this.scan = this.list;   // baseline for the hotplug diff
+        this.scan = list;   // baseline for the hotplug diff
+        this.markFresh(cx, added, list);   // after build: groups and parents are fresh
         this.loading = false;
       } catch (e) {
         if (attempt !== this.attempt) return;
@@ -179,7 +194,7 @@ export default class Devices extends View {
       try {
         const jobs = [];
         // Both scans run side by side; each swallows its own errors.
-        if (this.src.dev) jobs.push(this.scanTree());
+        if (this.src.dev) jobs.push(this.scanTree(cx));
         if (wantWatch && this.tick % 2 === 1) jobs.push(this.scanWatch());
         const batch = (await Promise.all(jobs)).flat();
         if (batch.length) {
@@ -194,9 +209,18 @@ export default class Devices extends View {
     });
   }
 
+  // New entries vs the diff baseline ([] until the first scan, or when
+  // tree.ps1 failed): the hotplug "in" events and the fresh glow share this
+  // diff, factored out so a manual refresh picks new devices up too.
+  newSince(list) {
+    if (!this.scan || !Array.isArray(list)) return [];
+    const old = new Set(this.scan.map(e => e.i));
+    return list.filter(e => !old.has(e.i));
+  }
+
   // The device-tree scan: one tree.ps1 run, diffed by instance id. Also
   // refreshes the tree itself, so a monitor pass doubles as a refresh.
-  async scanTree() {
+  async scanTree(cx) {
     try {
       const script = appHome().replace(/\\/g, "/") + "/mods/devices/tree.ps1";
       const r = await exec("powershell.exe",
@@ -208,12 +232,12 @@ export default class Devices extends View {
       const list = Array.isArray(data) ? data : (data.devices ?? null);
       if (!list) return [];
       const batch = [];
+      const added = this.newSince(list);   // before this.scan moves
       if (this.scan) {
-        const prev = new Map(this.scan.map(e => [e.i, e]));
         const cur = new Map(list.map(e => [e.i, e]));
         // Log before this.map moves to the new scan, so removed devices
         // still resolve their class description from the old map.
-        for (const e of list) if (!prev.has(e.i) && this.visible(e))
+        for (const e of added) if (this.visible(e))
           batch.push({ t: Date.now(), k: "in", cat: "dev", n: e.n, c: this.classOf(e) });
         for (const e of this.scan) if (!cur.has(e.i) && this.visible(e))
           batch.push({ t: Date.now(), k: "out", cat: "dev", n: e.n, c: this.classOf(e) });
@@ -224,8 +248,36 @@ export default class Devices extends View {
         this.map = Array.isArray(data) ? {} : (data.map ?? {});
         this.build();
       }
+      if (added.length) this.markFresh(cx, added, list);   // after build
       return batch;
     } catch { return []; }
+  }
+
+  // New arrivals announce themselves: their rows glow red for FRESH_MS and
+  // the class groups holding them expand (in the Type view; also the chain
+  // down to them in the connection view, best-effort over the last build's
+  // nodes), so a fresh plug shows itself even in a panel nobody watches.
+  // Rows re-read the stamp at render time, so the glow simply ends at the
+  // next render; the timer makes sure one happens — the monitor itself
+  // re-renders every 3s, this covers a monitor that is off.
+  markFresh(cx, added, list) {
+    const now = Date.now();
+    for (const e of added) {
+      // The group key the Type view knows it by; invisible classes have no
+      // group to expand, and no row to glow either.
+      if (this.visible(e)) this.openType.add("c:" + this.classOf(e));
+      this.fresh.set(e.i, now);
+    }
+    for (const n of this.nodes)
+      if (this.fresh.has(n.i) && n.keep !== false)
+        for (let p = n.parent; p; p = p.parent) this.open.add(p.key);
+    // Prune what the glow no longer needs: stamps past their three minutes,
+    // and devices that left the tree again (their rows are gone anyway).
+    const ids = list ? new Set(list.map(e => e.i)) : new Set();
+    const cut = now - FRESH_MS;
+    for (const [id, t] of this.fresh) if (t < cut || !ids.has(id)) this.fresh.delete(id);
+    this.freshTask?.cancel();
+    this.freshTask = cx.timer.after(FRESH_MS + 100, c => c.notify());
   }
 
   // The extra watch sources, one watch.ps1 run: NIC IP addresses, adb
@@ -364,6 +416,7 @@ export default class Devices extends View {
 
   close() {
     this.stopMonitor();
+    this.freshTask?.cancel(); this.freshTask = null;  // no wake-up after the panel is gone
   }
 
   // Nest the depth-first flat list: pop the stack until the parent depth.
@@ -377,7 +430,8 @@ export default class Devices extends View {
     const stack = [], roots = [];
     for (const n of this.nodes) {
       while (stack.length && stack[stack.length - 1].d >= n.d) stack.pop();
-      (stack.length ? stack[stack.length - 1].children : roots).push(n);
+      n.parent = stack.length ? stack[stack.length - 1] : null;  // fresh chains walk it
+      (n.parent ? n.parent.children : roots).push(n);
       stack.push(n);
     }
     this.roots = roots;
@@ -426,13 +480,17 @@ export default class Devices extends View {
   }
 
   // One device/class row. Group rows (a name with children but no device
-  // data) render medium; device rows show the problem code in red.
+  // data) render medium; device rows show the problem code in red, and a
+  // device that just arrived glows the same red — its tooltip says which
+  // is which, and the glow fades on its own after three minutes.
   row(node, depth, t, isOpen, onToggle, showClass = false) {
     const group = !node.i;                    // class groups carry no instance id
     const bad = node.p > 0;
+    const seen = this.fresh.get(node.i);     // groups: no instance id → undefined
+    const fresh = seen !== undefined && Date.now() - seen < FRESH_MS;
     const cls = group ? "" : this.classOf(node);
     const tip = group ? `${node.children.length} devices`
-      : `${cls ? cls + " · " : ""}${node.i}${bad ? ` · code ${node.p}: ${PROBLEM[node.p] ?? ""}` : ""}`;
+      : `${cls ? cls + " · " : ""}${node.i}${fresh ? " · just arrived" : ""}${bad ? ` · code ${node.p}: ${PROBLEM[node.p] ?? ""}` : ""}`;
     return h_flex().id(`dev-${node.key}`).h(26).flex_none().pl(6 + depth * 14).pr(8).gap(6).items_center()
       .rounded(6).cursor_pointer().hover(s => s.bg(t.hover)).tooltip(tip)
       .on_click((_e, cx) => onToggle(cx))
@@ -441,7 +499,7 @@ export default class Devices extends View {
         : div().w(12).flex_none())
       .child(div().flex_1().min_w(0).truncate()
         .when(group, el => el.font_medium())
-        .text_color(bad ? t.blocked : t.foreground).child(node.n))
+        .text_color(bad || fresh ? t.blocked : t.foreground).child(node.n))
       .when(showClass && !group, el => el
         .child(div().flex_none().max_w(110).truncate().text_size(11).text_color(t.dim).child(cls)))
       .when(bad, el => el.child(div().flex_none().text_size(11).text_color(t.blocked).child("⚠ " + node.p)));
