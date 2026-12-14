@@ -37,7 +37,10 @@ export default class Viewer extends View {
     if (!EXT.includes(ext)) { this.error = "Not an image: " + this.src; return; }
 
     // One copy per open keeps the shown bytes current (GPUI caches by path);
-    // the same pass reads the picture's size for the viewport math.
+    // the same pass reads the picture's size for the viewport math. Copy-Item
+    // keeps the source's LastWriteTime, so the copy is touched to now — an old
+    // source would otherwise make its fresh copy look a day stale to the sweep
+    // below and get deleted out from under this very exec (FromFile misses).
     const stamp = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
     this.rel = `data/image-view/i-${stamp}.${ext}`;
     const home = appHome().replace(/\\/g, "/");
@@ -50,6 +53,7 @@ export default class Viewer extends View {
         const r = await exec("powershell", ["-NoProfile", "-Command",
           `New-Item -ItemType Directory -Force -Path ${q(home + "/data/image-view")} | Out-Null; ` +
           `Copy-Item -LiteralPath ${q(this.src)} -Destination ${q(dst)}; ` +
+          `(Get-Item -LiteralPath ${q(dst)}).LastWriteTime = Get-Date; ` +
           `Add-Type -AssemblyName System.Drawing; ` +
           `$i = [System.Drawing.Image]::FromFile(${q(dst)}); ` +
           `Write-Output ($i.Width.ToString() + 'x' + $i.Height.ToString()); $i.Dispose()`]);
