@@ -67,10 +67,13 @@ export default class Viewer extends View {
       cx.notify();
     });
 
-    // Fire and forget: sweep copies older than a day.
+    // Fire and forget: sweep copies older than a day — by CreationTime, never
+    // LastWriteTime: a copy briefly exists with the source's old mtime before
+    // the touch above lands, and a concurrent sweep from another open could
+    // delete it in that window (a fresh file's creation time is always now).
     const q2 = "'" + (home + "/data/image-view").replace(/'/g, "''") + "'";
     exec("powershell", ["-NoProfile", "-Command",
-      `Get-ChildItem -LiteralPath ${q2} -File -ErrorAction SilentlyContinue | Where-Object LastWriteTime -lt (Get-Date).AddDays(-1) | Remove-Item -Force -ErrorAction SilentlyContinue`]);
+      `Get-ChildItem -LiteralPath ${q2} -File -ErrorAction SilentlyContinue | Where-Object CreationTime -lt (Get-Date).AddDays(-1) | Remove-Item -Force -ErrorAction SilentlyContinue`]);
   }
 
   // Window px (event positions, on_size_change sizes) -> layout px.
