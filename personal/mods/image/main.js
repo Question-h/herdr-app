@@ -1,9 +1,10 @@
 // An image viewer pane: props { file } is the picture to show (forward slashes
-// on Windows). image() only loads paths inside the app home, so the file is
-// first copied to data/image-view/ under a fresh per-open name (a reopened
-// file is always current, and GPUI's image cache is keyed by path); the same
-// PowerShell pass reads the picture's pixel size, and stale copies older than
-// a day are swept.
+// on Windows). image() only loads paths inside the app home — but the app's
+// asset source follows links, so the picture is shown through a junction into
+// data/image-view/ pointing at its source folder (zero copies, always
+// current); a per-open copied file is the fallback when a junction cannot be
+// made. The same PowerShell pass reads the picture's pixel size; stale
+// fallback copies and dead junctions are swept.
 //
 // The pane is a manual viewport: the picture sits absolutely positioned and
 // the mod owns zoom (this.zoom) and origin (this.ox/oy — null means
@@ -36,30 +37,51 @@ export default class Viewer extends View {
     const ext = (this.src.split("/").pop().split(".").pop() || "").toLowerCase();
     if (!EXT.includes(ext)) { this.error = "Not an image: " + this.src; return; }
 
-    // One copy per open keeps the shown bytes current (GPUI caches by path);
-    // the same pass reads the picture's size for the viewport math. Copy-Item
-    // keeps the source's LastWriteTime, so the copy is touched to now — an old
-    // source would otherwise make its fresh copy look a day stale to the sweep
-    // below and get deleted out from under this very exec (FromFile misses).
-    const stamp = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
-    this.rel = `data/image-view/i-${stamp}.${ext}`;
+    // image() only loads app-home paths, but the asset source follows links
+    // (main.rs wires AppAssets with .following_links()), so pictures are shown
+    // through a junction: data/image-view/l-<dir hash>/ is a junction to the
+    // source's folder — no bytes copied, live files stay live, one junction
+    // per folder reused across opens. Fallback (junction impossible, e.g. a
+    // UNC folder) is a per-open copy touched to now (Copy-Item keeps the
+    // source's LastWriteTime, which must not leak into the sweep's age test).
+    // The same pass reads the picture's size for the viewport math and prints
+    // an ASCII flag (L junction / I copy) saying which path it served — never
+    // the path itself, so non-ASCII file names cannot garble through the
+    // console code page.
+    const hash = s => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); } return (h >>> 0).toString(16); };
+    const name = this.src.split("/").pop();
+    const dir = this.src.slice(0, this.src.length - name.length - 1) || "/";
+    const target = dir.includes("/") ? dir : dir + "/";   // "D:" alone means the current dir on D: in PS
+    const relL = `data/image-view/l-${hash(dir)}/${name}`;
+    const relI = `data/image-view/i-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
     const home = appHome().replace(/\\/g, "/");
-    const dst = `${home}/${this.rel}`;
 
     cx.spawn(async cx => {
       try {
         // PowerShell reads curly single quotes as quotes too, so they're doubled like '.
         const q = s => "'" + s.replace(/['‘’‚‛]/g, "$&$&") + "'";
         const r = await exec("powershell", ["-NoProfile", "-Command",
-          `New-Item -ItemType Directory -Force -Path ${q(home + "/data/image-view")} | Out-Null; ` +
-          `Copy-Item -LiteralPath ${q(this.src)} -Destination ${q(dst)}; ` +
-          `(Get-Item -LiteralPath ${q(dst)}).LastWriteTime = Get-Date; ` +
+          `$root = ${q(home + "/data/image-view")}; $ld = $root + '/l-' + ${q(hash(dir))}; $dst = $ld + '/' + ${q(name)}; ` +
+          `New-Item -ItemType Directory -Force -Path $root | Out-Null; ` +
+          `$use = $null; $flag = ''; ` +
+          `if (Test-Path -LiteralPath $dst) { $use = $dst; $flag = 'L' } ` +
+          `else { ` +
+          `  if (Get-Item -LiteralPath $ld -ErrorAction SilentlyContinue) { try { (Get-Item -LiteralPath $ld -ErrorAction Stop).Delete() } catch {} }; ` +
+          `  try { New-Item -ItemType Junction -Path $ld -Target ${q(target)} -ErrorAction Stop | Out-Null } catch {}; ` +
+          `  if (Test-Path -LiteralPath $dst) { $use = $dst; $flag = 'L' } } ` +
+          `if (-not $use) { $use = ${q(home + "/" + relI)}; $flag = 'I'; ` +
+          `  Copy-Item -LiteralPath ${q(this.src)} -Destination $use; ` +
+          `  (Get-Item -LiteralPath $use).LastWriteTime = Get-Date }; ` +
           `Add-Type -AssemblyName System.Drawing; ` +
-          `$i = [System.Drawing.Image]::FromFile(${q(dst)}); ` +
-          `Write-Output ($i.Width.ToString() + 'x' + $i.Height.ToString()); $i.Dispose()`]);
+          `$i = [System.Drawing.Image]::FromFile($use); ` +
+          `Write-Output $flag; Write-Output ($i.Width.ToString() + 'x' + $i.Height.ToString()); $i.Dispose()`]);
         if (r.code !== 0) throw new Error(r.stderr || "copy failed");
-        const m = (r.stdout ?? "").match(/(\d+)\s*x\s*(\d+)/i);
+        const lines = (r.stdout ?? "").trim().split(/\r?\n/);
+        const flag = (lines[0] ?? "").trim();
+        this.rel = flag === "L" ? relL : flag === "I" ? relI : null;
+        const m = (lines[1] ?? "").match(/(\d+)\s*x\s*(\d+)/i);
         if (m) { this.iw = +m[1]; this.ih = +m[2]; }
+        if (!this.rel) throw new Error(r.stderr || "no usable path");
         this.ready = true;
       } catch {
         this.error = "Cannot show image: " + this.src;
@@ -67,13 +89,13 @@ export default class Viewer extends View {
       cx.notify();
     });
 
-    // Fire and forget: sweep copies older than a day — by CreationTime, never
-    // LastWriteTime: a copy briefly exists with the source's old mtime before
-    // the touch above lands, and a concurrent sweep from another open could
-    // delete it in that window (a fresh file's creation time is always now).
+    // Fire and forget: sweep fallback copies older than a day — by CreationTime,
+    // never LastWriteTime (a fresh file's creation time is always now, at any
+    // moment of its life) — and junctions whose target folder is gone.
     const q2 = "'" + (home + "/data/image-view").replace(/'/g, "''") + "'";
     exec("powershell", ["-NoProfile", "-Command",
-      `Get-ChildItem -LiteralPath ${q2} -File -ErrorAction SilentlyContinue | Where-Object CreationTime -lt (Get-Date).AddDays(-1) | Remove-Item -Force -ErrorAction SilentlyContinue`]);
+      `Get-ChildItem -LiteralPath ${q2} -File -ErrorAction SilentlyContinue | Where-Object CreationTime -lt (Get-Date).AddDays(-1) | Remove-Item -Force -ErrorAction SilentlyContinue; ` +
+      `Get-ChildItem -LiteralPath ${q2} -Directory -ErrorAction SilentlyContinue | Where-Object { -not (Test-Path -LiteralPath ($_.FullName + '/.')) } | ForEach-Object { try { $_.Delete() } catch {} }`]);
   }
 
   // Window px (event positions, on_size_change sizes) -> layout px.
